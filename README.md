@@ -11,7 +11,7 @@ Native, reversible patches for `/opt/antigravity-ide/resources/app/extensions/ag
 - **OpenCode / `agy-cli` Keyboard Flow**: Auto-focuses permission/question cards (`1–9`, arrows, `Enter`, `Esc`), `Shift+Tab` mode/permissions selector, `Ctrl+X` leader chord HUD, `Escape` cancel/blur, `PageUp`/`PageDown`/`Home`/`End`, and `j`/`k`/`i` normal-mode navigation.
 - **JupyterLab-Style Terminal Tabs**: Sets `terminal.integrated.defaultLocation: "editor"` and binds `Ctrl+\`` (`antigravity.toggleTerminalTab`) and `Ctrl+Shift+\`` (`antigravity.newTerminalTab`) to open/toggle editor-tab shell terminals while closing the bottom panel.
 - **Minimal, Deduplicated Controls**:
-  - Chat Tab header: `Plugins`, `Toggle Aux Pane`, `Maximize Tab`, `Settings` + single VS Code `⋯` overflow menu.
+  - Chat Tab header: `Plugins`, `Toggle Aux Pane`, `Settings` + single VS Code `⋯` overflow menu.
   - Bottom Status Bar: `Chats` (Conversations Overlay) and `+ Chat` (New Conversation Tab).
 
 ## Files

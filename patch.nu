@@ -121,12 +121,11 @@ def "main apply" [] {
     })
     $menus = ($menus | upsert commandPalette $cp_menus)
 
-    # 4 clean icons in Chat Tab header (Plugins, Aux Pane, Maximize, Settings) + single VS Code ... overflow menu
+    # 3 clean icons in Chat Tab header (Plugins, Aux Pane, Settings) + single VS Code ... overflow menu
     let editor_title = (($menus | get -o "editor/title" | default []) | append [
         { command: "antigravity.openPlugins", when: "activeWebviewPanelId == 'antigravity.conversationTab'", group: "navigation@1" }
         { command: "antigravity.toggleAuxPane", when: "activeWebviewPanelId == 'antigravity.conversationTab'", group: "navigation@2" }
-        { command: "antigravity.toggleMaximizeTab", when: "activeWebviewPanelId == 'antigravity.conversationTab'", group: "navigation@3" }
-        { command: "antigravity.openSettings", when: "activeWebviewPanelId == 'antigravity.conversationTab'", group: "navigation@4" }
+        { command: "antigravity.openSettings", when: "activeWebviewPanelId == 'antigravity.conversationTab'", group: "navigation@3" }
         { command: "antigravity.startNewConversation", when: "activeWebviewPanelId == 'antigravity.conversationTab'", group: "1_conversation@1" }
         { command: "antigravity.searchConversations", when: "activeWebviewPanelId == 'antigravity.conversationTab'", group: "1_conversation@2" }
         { command: "antigravity.renameConversation", when: "activeWebviewPanelId == 'antigravity.conversationTab'", group: "1_conversation@3" }
