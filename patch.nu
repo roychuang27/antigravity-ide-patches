@@ -55,8 +55,10 @@ def "main apply" [] {
 
     # 2a. Activation events
     mut act = ($pkg.activationEvents | default [])
-    if not ("onWebviewPanel:antigravity.conversationTab" in $act) {
-        $act = ($act | append "onWebviewPanel:antigravity.conversationTab")
+    for ev in ["onWebviewPanel:antigravity.conversationTab", "onWebviewPanel:antigravity.pluginsTab"] {
+        if not ($ev in $act) {
+            $act = ($act | append $ev)
+        }
     }
     $pkg = ($pkg | upsert activationEvents $act)
 
@@ -184,8 +186,8 @@ def "main apply" [] {
     mut props = $pkg.contributes.configuration.properties
     $props = ($props | upsert "antigravity.openOnStartup" {
         type: "boolean"
-        default: true
-        description: "Automatically open the most recent conversation in an editor tab when Antigravity IDE starts."
+        default: false
+        description: "Automatically open the most recent conversation in an editor tab when Antigravity IDE starts with no previously open chat tabs."
     })
     $props = ($props | upsert "antigravity.showStatusBarButtons" {
         type: "boolean"
@@ -220,9 +222,11 @@ def "main apply" [] {
     })
     $pkg = ($pkg | upsert contributes.configuration.properties $props)
 
-    # 2g. Configuration defaults: JupyterLab-style editor tab terminals + terminal shortcut pass-through
+    # 2g. Configuration defaults: JupyterLab-style editor tab terminals + runtime persistence across restarts
     mut cfg_defaults = ($pkg.contributes | get -o configurationDefaults | default {})
     $cfg_defaults = ($cfg_defaults | upsert "terminal.integrated.defaultLocation" "editor")
+    $cfg_defaults = ($cfg_defaults | upsert "terminal.integrated.enablePersistentSessions" true)
+    $cfg_defaults = ($cfg_defaults | upsert "terminal.integrated.persistentSessionReviveProcess" "onExitAndWindowClose")
     let existing_skip = ($cfg_defaults | get -o "terminal.integrated.commandsToSkipShell" | default [])
     $cfg_defaults = ($cfg_defaults | upsert "terminal.integrated.commandsToSkipShell" ($existing_skip | append ["antigravity.toggleTerminalTab", "antigravity.newTerminalTab"] | uniq))
     $pkg = ($pkg | upsert contributes.configurationDefaults $cfg_defaults)

@@ -368,8 +368,12 @@ class AgyLocalProxy {
       function postOpenConv(convId){
         try{window.parent.postMessage({type:"agy-native-open-conversation",conversationId:convId},"*");}catch(err){}
       }
-      // Intercept navigation to a DIFFERENT conversation (/c/<otherId>, e.g. from factory Ctrl+K search)
-      // so it jumps to that conversation's existing tab or opens a new tab instead of replacing this tab.
+      function postBindConv(convId){
+        try{window.parent.postMessage({type:"agy-native-bind-conversation",conversationId:convId},"*");}catch(err){}
+      }
+      // Enforce strict 1:1 tab <-> session binding:
+      // - Untitled tab navigating to /c/<id> binds itself to <id> immediately.
+      // - Bound tab attempting to navigate to /c/<otherId> stays on its session and jumps/reopens <otherId> in its own tab.
       (function(){
         function extractConvId(urlLike){
           try{
@@ -379,12 +383,12 @@ class AgyLocalProxy {
           }catch(e){return "";}
         }
         var initialConvId=extractConvId(window.location.href);
-        var origPushState=window.history.pushState;
-        if(typeof origPushState==="function"){
-          window.history.pushState=function(state,title,url){
+        function wrapHistoryMethod(methodName){
+          var orig=window.history[methodName];
+          if(typeof orig!=="function")return;
+          window.history[methodName]=function(state,title,url){
             var nextId=extractConvId(url);
             if(initialConvId&&nextId&&nextId!==initialConvId){
-              // Close any open search dialog/modal cleanly without navigating this tab away.
               try{
                 document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",keyCode:27,bubbles:true,cancelable:true}));
               }catch(e){}
@@ -393,10 +397,13 @@ class AgyLocalProxy {
             }
             if(!initialConvId&&nextId){
               initialConvId=nextId;
+              postBindConv(nextId);
             }
-            return origPushState.apply(this,arguments);
+            return orig.apply(this,arguments);
           };
         }
+        wrapHistoryMethod("pushState");
+        wrapHistoryMethod("replaceState");
       })();
       function clickFirst(selectors){
         for(var i=0;i<selectors.length;i++){
@@ -973,6 +980,7 @@ async function activate(context) {
   let lastCodeEditorColumn = vscode.window.activeTextEditor?.viewColumn || null;
   let restoredAnyTab = false;
   let restoringSavedTabs = false;
+  let startupRestoreCompleted = false;
 
   const isSidebarMode = () =>
     Boolean(vscode.workspace.getConfiguration('antigravity').get('useSidebarPanel', false));
@@ -1031,7 +1039,7 @@ async function activate(context) {
     tab.input.viewType.endsWith(CONVERSATION_PANEL_TYPE);
 
   const persistOpenTabs = () => {
-    if (isDeactivating || restoringSavedTabs) return;
+    if (isDeactivating || restoringSavedTabs || !startupRestoreCompleted) return;
     const entries = Array.from(openTabs.values()).filter((e) => Boolean(e.conversationId));
     const ordered = [];
     const seen = new Set();
@@ -1259,7 +1267,23 @@ async function activate(context) {
       .map(decorateBase);
   };
 
-  const wirePanel = (panel, key, conversationId, title) => {
+  const openOrRevealConversation = async (targetId, knownTitle = '') => {
+    if (!targetId) return ensureConversationTab({ preferBeside: false });
+    const existing = openTabs.get(targetId);
+    if (existing) {
+      existing.panel.reveal(existing.panel.viewColumn || vscode.ViewColumn.Active, false);
+      return existing;
+    }
+    const freshTitle =
+      knownTitle ||
+      (await getServerInfo(3000)
+        .then(({ baseUrl, csrfToken }) => getConversationTitle(baseUrl, csrfToken, targetId))
+        .catch(() => ''));
+    return openConversationInTab(targetId, freshTitle || 'Antigravity Chat');
+  };
+
+  const wirePanel = (panel, initialKey, conversationId, title) => {
+    let key = initialKey;
     const entry = {
       panel,
       conversationId: conversationId || '',
@@ -1294,20 +1318,42 @@ async function activate(context) {
       ) {
         vscode.commands.executeCommand(msg.command);
       } else if (
+        msg.type === 'agy-native-bind-conversation' &&
+        typeof msg.conversationId === 'string' &&
+        msg.conversationId
+      ) {
+        const newId = msg.conversationId;
+        if (entry.conversationId === newId) return;
+        const duplicate = openTabs.get(newId);
+        if (duplicate && duplicate !== entry) {
+          duplicate.panel.reveal(duplicate.panel.viewColumn || vscode.ViewColumn.Active, false);
+          panel.dispose();
+          return;
+        }
+        if (openTabs.get(key) === entry) openTabs.delete(key);
+        key = newId;
+        entry.conversationId = newId;
+        openTabs.set(key, entry);
+        panel.webview.postMessage({
+          type: 'agy-native-set-state',
+          state: { conversationId: newId, title: entry.title || 'Antigravity Chat' },
+        });
+        persistOpenTabs();
+        try {
+          const { baseUrl, csrfToken } = await getServerInfo(3000);
+          const freshTitle = await getConversationTitle(baseUrl, csrfToken, newId);
+          if (freshTitle && freshTitle !== 'New Conversation') {
+            entry.title = freshTitle;
+            applyTabAppearance(entry);
+            persistOpenTabs();
+          }
+        } catch {}
+      } else if (
         msg.type === 'agy-native-open-conversation' &&
         typeof msg.conversationId === 'string' &&
         msg.conversationId
       ) {
-        const targetId = msg.conversationId;
-        const existing = openTabs.get(targetId);
-        if (existing) {
-          existing.panel.reveal(existing.panel.viewColumn || vscode.ViewColumn.Active, false);
-        } else {
-          const freshTitle = await getServerInfo(3000)
-            .then(({ baseUrl, csrfToken }) => getConversationTitle(baseUrl, csrfToken, targetId))
-            .catch(() => '');
-          await openConversationInTab(targetId, freshTitle || 'Antigravity Chat');
-        }
+        await openOrRevealConversation(msg.conversationId);
       } else if (msg.type === 'agy-overlay-search' || msg.type === 'agy-overlay-refresh') {
         await refreshOverlayOnPanel(msg.query || '', Boolean(msg.includeArchived));
       } else if (msg.type === 'agy-overlay-open-conv' && typeof msg.conversationId === 'string') {
@@ -1756,7 +1802,7 @@ async function activate(context) {
               if(!ev.data || typeof ev.data !== 'object') return;
               if(ev.data.type === 'agy-native-theme-request'){
                 pushThemeToFrame();
-              } else if(ev.data.type === 'agy-native-tab-cmd' || ev.data.type === 'agy-native-open-conversation'){
+              } else if(ev.data.type === 'agy-native-tab-cmd' || ev.data.type === 'agy-native-open-conversation' || ev.data.type === 'agy-native-bind-conversation'){
                 try{ window.__agyVscodeApi && window.__agyVscodeApi.postMessage(ev.data); }catch(e){}
               } else if(ev.data.type === 'agy-native-tab-action'){
                 try{ var f = findFrame(); if(f && f.contentWindow) f.contentWindow.postMessage(ev.data, '*'); }catch(e){}
@@ -1859,6 +1905,18 @@ async function activate(context) {
         if (typeof this.setChatFocused === 'function') this.setChatFocused(false);
         await focusCodeEditorCmd();
       };
+
+      const origOpenConversation =
+        typeof capturedApiImpl.openConversation === 'function'
+          ? capturedApiImpl.openConversation.bind(capturedApiImpl)
+          : null;
+      capturedApiImpl.openConversation = async function patchedOpenConversation(cascadeId, navPath) {
+        if (cascadeId) {
+          await openOrRevealConversation(cascadeId);
+          return;
+        }
+        if (origOpenConversation) return origOpenConversation(cascadeId, navPath);
+      };
     }
   };
 
@@ -1869,6 +1927,7 @@ async function activate(context) {
   const interceptedOriginals = new Map();
   const OVERRIDDEN_COMMANDS = new Set([
     'antigravity.startNewConversation',
+    'antigravity.openConversation',
     'antigravity.searchConversations',
     'antigravity.panel.focus',
     'antigravity.toggleChatFocus',
@@ -1899,6 +1958,10 @@ async function activate(context) {
       interceptedOriginals.set(command, thisArg ? callback.bind(thisArg) : callback);
       const wrapped = async (...args) => {
         if (command === 'antigravity.startNewConversation') return newConversationTabCmd();
+        if (command === 'antigravity.openConversation') {
+          const targetId = typeof args[0] === 'string' ? args[0] : args[0]?.cascadeId || args[0]?.conversationId || '';
+          return openOrRevealConversation(targetId);
+        }
         if (command === 'antigravity.searchConversations') return openConversationPickerCmd();
         if (command === 'antigravity.panel.focus') return focusTabAndComposer();
         if (command === 'antigravity.toggleChatFocus') {
@@ -1939,7 +2002,7 @@ async function activate(context) {
     );
   } catch {}
 
-  // WebviewPanelSerializer for restoring tabs across IDE restarts.
+  // WebviewPanelSerializer for restoring tabs (and Plugins tab) across IDE restarts.
   context.subscriptions.push(
     vscode.window.registerWebviewPanelSerializer(CONVERSATION_PANEL_TYPE, {
       async deserializeWebviewPanel(webviewPanel, state) {
@@ -1952,6 +2015,26 @@ async function activate(context) {
           await renderNativeTab(webviewPanel, conversationId, title);
         } catch (err) {
           output.appendLine(`[deserializeWebviewPanel] render failed: ${err.message}`);
+        }
+      },
+    }),
+    vscode.window.registerWebviewPanelSerializer('antigravity.pluginsTab', {
+      async deserializeWebviewPanel(webviewPanel) {
+        pluginsPanel = webviewPanel;
+        webviewPanel.iconPath = new vscode.ThemeIcon('plug');
+        webviewPanel.onDidDispose(() => {
+          if (pluginsPanel === webviewPanel) pluginsPanel = null;
+        });
+        try {
+          await ensureProxyReady();
+          await capturedRenderer.renderJetskiIframe(webviewPanel, {
+            targetRoute: 'plugins',
+            type: 'settings',
+            location: 'sideBar',
+            extraParams: '&defaultSidebarCollapsed=true',
+          });
+        } catch (err) {
+          output.appendLine(`[deserializePluginsTab] render failed: ${err.message}`);
         }
       },
     })
@@ -2295,9 +2378,8 @@ async function activate(context) {
     }
   );
 
-  // Restore saved tabs (or open most recent conversation tab) on startup when in tab mode.
+  // Restore previously open chat tabs on startup; do NOT auto-launch a new session unless antigravity.openOnStartup is explicitly enabled.
   setTimeout(async () => {
-    if (isSidebarMode()) return;
     try {
       const savedTabs = context.workspaceState.get(SAVED_TABS_KEY, []);
       if (Array.isArray(savedTabs) && savedTabs.length > 0) {
@@ -2312,21 +2394,17 @@ async function activate(context) {
           }
         } finally {
           restoringSavedTabs = false;
-          persistOpenTabs();
         }
-        treeProvider.refresh();
         return;
       }
 
       const cfg = vscode.workspace.getConfiguration('antigravity');
-      if (!cfg.get('openOnStartup', true) || restoredAnyTab || openTabs.size > 0) {
-        treeProvider.refresh();
+      if (!cfg.get('openOnStartup', false) || restoredAnyTab || openTabs.size > 0) {
         return;
       }
 
       const { baseUrl, csrfToken } = await getServerInfo(20000);
       const conversations = await listConversations(baseUrl, csrfToken);
-      treeProvider.refresh();
       if (restoredAnyTab || openTabs.size > 0) return;
       if (conversations.length > 0) {
         await openConversationInTab(conversations[0].id, conversations[0].title);
@@ -2335,6 +2413,9 @@ async function activate(context) {
       }
     } catch {
       // Stay silent if server isn't ready.
+    } finally {
+      startupRestoreCompleted = true;
+      persistOpenTabs();
     }
   }, 1500);
 
