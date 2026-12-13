@@ -4,12 +4,23 @@ Native, reversible patches for `/opt/antigravity-ide/resources/app/extensions/ag
 
 ## Features
 
-- **Native Multi-Tab Conversations**: Wraps `extensions/agy/dist/extension.js` (backing up the original to `dist/extension.orig.js`) to run each conversation in its own `WebviewPanel` editor tab using Google's native `WebviewRenderer` and `bridge.js` (native file/line-range chips, diffs, auth, theme sync, tab persistence, live status icons `⚠` / `✦` / `✓`, and desktop notifications).
-- **Complete Right Side Panel Removal & Drop-In Mock**: Removes `antigravity.panel` and `antigravity-sidebar` from `package.json` while explicitly registering `antigravity.panel.focus` and overriding `antigravity.toggleChatFocus` (`Ctrl+I`), `antigravity.toggleAgent.maximize`, `antigravity.toggleAgent.close`, and `ChatViewProvider` so 100% of side-panel requests redirect directly into your conversation tabs.
-- **Frameless Edge-to-Edge UI**: Pre-starts a lightweight loopback proxy (`AgyLocalProxy`) before rendering to inject live `--vscode-*` theme tokens, hide the redundant inner left sidebar and titlebar, strip the dark rounded outer shell frame, and disable the seasonal frost overlay.
-- **Dedicated Floating Conversations Overlay (`Ctrl+K` / `Ctrl+Shift+A`)**: Theme-matched modal rendered in the outer WebviewPanel shell with live full-text chat search (`apiImpl.searchConversations`), `Group By` (`None`/`Workspace`/`Date`), `Sort By` (`Last Updated`/`Title`), `Archived Only`, `Mark All Read`, inline `Rename` / `Pin` / `Archive` / `Delete`, `+ New` / `Plugins` / `Settings` buttons, keyboard navigation, and jump-to-tab or open-new-tab routing.
-- **OpenCode / `agy-cli` Keyboard Flow**: Auto-focuses permission/question cards (`1–9`, arrows, `Enter`, `Esc`), `Shift+Tab` mode/permissions selector, `Ctrl+X` leader chord HUD, `Escape` cancel/blur, `PageUp`/`PageDown`/`Home`/`End`, and `j`/`k`/`i` normal-mode navigation.
-- **JupyterLab-Style Terminal Tabs**: Sets `terminal.integrated.defaultLocation: "editor"` and binds `Ctrl+\`` (`antigravity.toggleTerminalTab`) and `Ctrl+Shift+\`` (`antigravity.newTerminalTab`) to open/toggle editor-tab shell terminals while closing the bottom panel.
+- **Native Multi-Tab Conversations & Strict 1:1 Session Binding**:
+  - Wraps `extensions/agy/dist/extension.js` (backing up the original to `dist/extension.orig.js`) to run each conversation in its own `WebviewPanel` editor tab using Google's native `WebviewRenderer` and `bridge.js` (native file/line-range chips, diffs, auth, theme sync, live status icons `⚠` / `✦` / `✓`, and single native Antigravity notifications).
+  - Enforces a strict 1:1 tab ↔ session link: untitled tabs immediately bind when `/c/<id>` is created, cross-session navigation never hijacks an existing tab, and calling a closed session from the editor/diffs/notifications reopens it in its own tab.
+- **Startup & Runtime Restoration**:
+  - Disables automatic agent/sidepanel launch on fresh startup (`antigravity.openOnStartup: false`).
+  - Reliably restores all previously opened chat tabs and Plugins tabs across restarts, and enables persistent terminal runtime revival (`terminal.integrated.persistentSessionReviveProcess: "onExitAndWindowClose"`).
+- **Complete Right Side Panel Removal & Drop-In Mock**:
+  - Removes `antigravity.panel` and `antigravity-sidebar` from `package.json` while explicitly registering `antigravity.panel.focus` and overriding `antigravity.toggleChatFocus` (`Ctrl+I`), `antigravity.openConversation`, `antigravity.toggleAgent.maximize`, `antigravity.toggleAgent.close`, and `ChatViewProvider` so 100% of side-panel requests redirect directly into your conversation tabs.
+- **Frameless Edge-to-Edge UI (Chat + Aux Pane)**:
+  - Pre-starts a lightweight loopback proxy (`AgyLocalProxy`) before rendering to inject live `--vscode-*` theme tokens, hide the redundant inner left sidebar and titlebar, flatten the dark rounded outer shell frame on both the chat pane and the Aux Pane (including its empty top strip), and disable the seasonal frost overlay.
+- **Dedicated Floating Conversations Overlay (`Ctrl+K` / `Ctrl+Shift+A`)**:
+  - Theme-matched modal rendered in the outer WebviewPanel shell with live full-text chat search (`apiImpl.searchConversations`), `Group By` (`None`/`Workspace`/`Date`), `Sort By` (`Last Updated`/`Title`), `Archived Only`, `Mark All Read`, inline `Rename` / `Pin` / `Archive` / `Delete`, `+ New` / `Plugins` / `Settings` buttons, keyboard navigation (`↑`/`↓`/`Enter`/`Esc`), and jump-to-tab or open-new-tab routing.
+- **OpenCode / `agy-cli` Keyboard Flow & Top-Level Tab Switching**:
+  - Inside chat tabs: auto-focuses permission/question cards (`1–9`, arrows, `Enter`, `Esc`), `Shift+Tab` mode/permissions selector, `Ctrl+X` leader chord HUD, `Escape` cancel/blur, `PageUp`/`PageDown`/`Home`/`End`, and `j`/`k`/`i` normal-mode navigation.
+  - Top-level `Alt+1`–`9` tab switching intercepted across terminals (`commandsToSkipShell`), chat tabs, and code editors.
+- **JupyterLab-Style Terminal Tabs**:
+  - Sets `terminal.integrated.defaultLocation: "editor"` and binds `Ctrl+\`` (`antigravity.toggleTerminalTab`) and `Ctrl+Shift+\`` (`antigravity.newTerminalTab`) to open/toggle editor-tab shell terminals while closing the bottom panel.
 - **Minimal, Deduplicated Controls**:
   - Chat Tab header: `Plugins`, `Toggle Aux Pane`, `Settings` + single VS Code `⋯` overflow menu.
   - Bottom Status Bar: `Chats` (Conversations Overlay) and `+ Chat` (New Conversation Tab).
