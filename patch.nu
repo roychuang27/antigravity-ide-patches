@@ -223,7 +223,19 @@ def "main apply" [] {
     $cfg_defaults = ($cfg_defaults | upsert "terminal.integrated.enablePersistentSessions" true)
     $cfg_defaults = ($cfg_defaults | upsert "terminal.integrated.persistentSessionReviveProcess" "onExitAndWindowClose")
     let existing_skip = ($cfg_defaults | get -o "terminal.integrated.commandsToSkipShell" | default [])
-    $cfg_defaults = ($cfg_defaults | upsert "terminal.integrated.commandsToSkipShell" ($existing_skip | append ["antigravity.toggleTerminalTab", "antigravity.newTerminalTab"] | uniq))
+    $cfg_defaults = ($cfg_defaults | upsert "terminal.integrated.commandsToSkipShell" ($existing_skip | append [
+        "antigravity.toggleTerminalTab"
+        "antigravity.newTerminalTab"
+        "workbench.action.openEditorAtIndex1"
+        "workbench.action.openEditorAtIndex2"
+        "workbench.action.openEditorAtIndex3"
+        "workbench.action.openEditorAtIndex4"
+        "workbench.action.openEditorAtIndex5"
+        "workbench.action.openEditorAtIndex6"
+        "workbench.action.openEditorAtIndex7"
+        "workbench.action.openEditorAtIndex8"
+        "workbench.action.openEditorAtIndex9"
+    ] | uniq))
     $pkg = ($pkg | upsert contributes.configurationDefaults $cfg_defaults)
 
     $pkg | to json -r | save -f $PKG_TARGET

@@ -458,6 +458,10 @@ class AgyLocalProxy {
           e.preventDefault();e.stopImmediatePropagation();
           postCmd("antigravity.toggleMaximizeTab");return;
         }
+        if(e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&/^[1-9]$/.test(key)){
+          e.preventDefault();e.stopImmediatePropagation();
+          postCmd("workbench.action.openEditorAtIndex"+key);return;
+        }
         if(e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&key==="e"){
           e.preventDefault();e.stopImmediatePropagation();
           postCmd("antigravity.focusCodeEditor");return;
@@ -1177,6 +1181,15 @@ async function activate(context) {
   const ALLOWED_IFRAME_COMMANDS = new Set([
     'workbench.action.showCommands',
     'workbench.action.quickOpen',
+    'workbench.action.openEditorAtIndex1',
+    'workbench.action.openEditorAtIndex2',
+    'workbench.action.openEditorAtIndex3',
+    'workbench.action.openEditorAtIndex4',
+    'workbench.action.openEditorAtIndex5',
+    'workbench.action.openEditorAtIndex6',
+    'workbench.action.openEditorAtIndex7',
+    'workbench.action.openEditorAtIndex8',
+    'workbench.action.openEditorAtIndex9',
     'antigravity.searchConversations',
     'antigravity.startNewConversation',
     'antigravity.toggleChatFocus',
