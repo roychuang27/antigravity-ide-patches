@@ -1,0 +1,40 @@
+# Antigravity IDE Patches
+
+Native, reversible patches for `/opt/antigravity-ide/resources/app/extensions/agy/` that transform Antigravity IDE's built-in agent sidebar into a **frameless, multi-tab JupyterLab-style workspace** without touching checksummed workbench files in `product.json`.
+
+## Features
+
+- **Native Multi-Tab Conversations**: Wraps `extensions/agy/dist/extension.js` (backing up the original to `dist/extension.orig.js`) to run each conversation in its own `WebviewPanel` editor tab using Google's native `WebviewRenderer` and `bridge.js` (native file/line-range chips, diffs, auth, theme sync, tab persistence, live status icons `⚠` / `✦` / `✓`, and desktop notifications).
+- **Complete Right Side Panel Removal & Drop-In Mock**: Removes `antigravity.panel` and `antigravity-sidebar` from `package.json` while explicitly registering `antigravity.panel.focus` and overriding `antigravity.toggleChatFocus` (`Ctrl+I`), `antigravity.toggleAgent.maximize`, `antigravity.toggleAgent.close`, and `ChatViewProvider` so 100% of side-panel requests redirect directly into your conversation tabs.
+- **Frameless Edge-to-Edge UI**: Pre-starts a lightweight loopback proxy (`AgyLocalProxy`) before rendering to inject live `--vscode-*` theme tokens, hide the redundant inner left sidebar and titlebar, strip the dark rounded outer shell frame, and disable the seasonal frost overlay.
+- **Dedicated Floating Conversations Overlay (`Ctrl+K` / `Ctrl+Shift+A`)**: Theme-matched modal rendered in the outer WebviewPanel shell with live full-text chat search (`apiImpl.searchConversations`), `Group By` (`None`/`Workspace`/`Date`), `Sort By` (`Last Updated`/`Title`), `Archived Only`, `Mark All Read`, inline `Rename` / `Pin` / `Archive` / `Delete`, `+ New` / `Plugins` / `Settings` buttons, keyboard navigation, and jump-to-tab or open-new-tab routing.
+- **OpenCode / `agy-cli` Keyboard Flow**: Auto-focuses permission/question cards (`1–9`, arrows, `Enter`, `Esc`), `Shift+Tab` mode/permissions selector, `Ctrl+X` leader chord HUD, `Escape` cancel/blur, `PageUp`/`PageDown`/`Home`/`End`, and `j`/`k`/`i` normal-mode navigation.
+- **JupyterLab-Style Terminal Tabs**: Sets `terminal.integrated.defaultLocation: "editor"` and binds `Ctrl+\`` (`antigravity.toggleTerminalTab`) and `Ctrl+Shift+\`` (`antigravity.newTerminalTab`) to open/toggle editor-tab shell terminals while closing the bottom panel.
+- **Minimal, Deduplicated Controls**:
+  - Chat Tab header: `Plugins`, `Toggle Aux Pane`, `Maximize Tab`, `Settings` + single VS Code `⋯` overflow menu.
+  - Bottom Status Bar: `Chats` (Conversations Overlay) and `+ Chat` (New Conversation Tab).
+
+## Files
+
+- `patch.nu` — Idempotent Nushell patcher (`apply` / `restore`) with automatic `.orig` backups.
+- `wrapper.js` — Clean entrypoint installed to `extensions/agy/dist/extension.js`.
+- `overlay.js` — Dedicated floating Conversations Overlay UI installed to `extensions/agy/dist/overlay.js`.
+- `icons/` — Tab status SVG icons (`chat-idle.svg`, `chat-running.svg`, `chat-permission.svg`, `chat-done.svg`).
+
+## Usage (Nushell)
+
+### Apply patch
+```nu
+pkexec nu patch.nu apply
+```
+Then **fully quit and reopen Antigravity IDE** so Electron reloads the updated built-in `package.json` manifest.
+
+### Re-apply after an Antigravity IDE update
+```nu
+pkexec nu patch.nu apply
+```
+
+### Restore to stock
+```nu
+pkexec nu patch.nu restore
+```
