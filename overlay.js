@@ -280,6 +280,7 @@ function getOverlayInjectionSnippet() {
 
   var state = {
     open: false,
+    loading: false,
     items: [],
     query: '',
     groupBy: 'none',
@@ -334,6 +335,15 @@ function getOverlayInjectionSnippet() {
     var items = getDisplayItems();
     if (state.selectedIdx >= items.length) state.selectedIdx = Math.max(0, items.length - 1);
     listEl.innerHTML = '';
+
+    if (state.loading && items.length === 0) {
+      statusEl.textContent = state.query ? 'Searching…' : 'Loading…';
+      var loadingEl = document.createElement('div');
+      loadingEl.className = 'agy-ov-empty';
+      loadingEl.textContent = state.query ? 'Searching conversations…' : 'Loading conversations…';
+      listEl.appendChild(loadingEl);
+      return;
+    }
 
     statusEl.textContent = state.query
       ? items.length + ' match' + (items.length === 1 ? '' : 'es') + ' for "' + state.query + '"'
@@ -399,7 +409,13 @@ function getOverlayInjectionSnippet() {
               var next = inp.value.trim();
               state.renamingId = null;
               if (next && next !== it.title) {
-                post({ type: 'agy-overlay-rename', conversationId: it.id, title: next });
+                post({
+                  type: 'agy-overlay-rename',
+                  conversationId: it.id,
+                  title: next,
+                  query: state.query,
+                  includeArchived: state.archivedOnly
+                });
               } else {
                 render();
               }
@@ -466,7 +482,13 @@ function getOverlayInjectionSnippet() {
           btnPin.textContent = '📌';
           btnPin.addEventListener('click', function(e) {
             e.stopPropagation();
-            post({ type: 'agy-overlay-pin', conversationId: it.id, pinned: !it.pinned });
+            post({
+              type: 'agy-overlay-pin',
+              conversationId: it.id,
+              pinned: !it.pinned,
+              query: state.query,
+              includeArchived: state.archivedOnly
+            });
           });
           actions.appendChild(btnPin);
 
@@ -476,7 +498,13 @@ function getOverlayInjectionSnippet() {
           btnArchive.textContent = '📥';
           btnArchive.addEventListener('click', function(e) {
             e.stopPropagation();
-            post({ type: 'agy-overlay-archive', conversationId: it.id, archived: !it.archived });
+            post({
+              type: 'agy-overlay-archive',
+              conversationId: it.id,
+              archived: !it.archived,
+              query: state.query,
+              includeArchived: state.archivedOnly
+            });
           });
           actions.appendChild(btnArchive);
 
@@ -486,7 +514,13 @@ function getOverlayInjectionSnippet() {
           btnDelete.textContent = '🗑';
           btnDelete.addEventListener('click', function(e) {
             e.stopPropagation();
-            post({ type: 'agy-overlay-delete', conversationId: it.id, title: it.title || it.id });
+            post({
+              type: 'agy-overlay-delete',
+              conversationId: it.id,
+              title: it.title || it.id,
+              query: state.query,
+              includeArchived: state.archivedOnly
+            });
           });
           actions.appendChild(btnDelete);
 
@@ -523,7 +557,7 @@ function getOverlayInjectionSnippet() {
     post({ type: 'agy-overlay-open-settings' });
   });
   document.getElementById('agy-ov-mark-read').addEventListener('click', function() {
-    post({ type: 'agy-overlay-mark-all-read' });
+    post({ type: 'agy-overlay-mark-all-read', query: state.query, includeArchived: state.archivedOnly });
   });
 
   groupEl.addEventListener('change', function() { state.groupBy = groupEl.value; render(); });
@@ -575,21 +609,32 @@ function getOverlayInjectionSnippet() {
   window.addEventListener('message', function(ev) {
     if (!ev.data || typeof ev.data !== 'object') return;
     if (ev.data.type === 'agy-overlay-open') {
+      ev.stopImmediatePropagation();
       state.open = true;
       state.renamingId = null;
       state.query = '';
       state.selectedIdx = 0;
       searchEl.value = '';
-      if (Array.isArray(ev.data.items)) state.items = ev.data.items;
+      if (Array.isArray(ev.data.items) && ev.data.items.length > 0) {
+        state.items = ev.data.items;
+        state.loading = false;
+      } else {
+        state.items = [];
+        state.loading = true;
+      }
       overlay.classList.add('open');
       render();
       setTimeout(function() { searchEl.focus(); }, 20);
     } else if (ev.data.type === 'agy-overlay-data') {
+      ev.stopImmediatePropagation();
       if (typeof ev.data.query === 'string' && ev.data.query !== state.query) return;
+      state.loading = false;
       state.items = Array.isArray(ev.data.items) ? ev.data.items : [];
       if (state.open) render();
     }
   });
+
+  post({ type: 'agy-overlay-ready' });
 })();</script>`;
 }
 

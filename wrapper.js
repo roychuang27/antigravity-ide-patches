@@ -3,6 +3,7 @@
 const http = require('http');
 const https = require('https');
 const net = require('net');
+const tls = require('tls');
 const vscode = require('vscode');
 const { getOverlayInjectionSnippet } = require('./overlay.js');
 
@@ -10,6 +11,7 @@ const CONVERSATION_PANEL_TYPE = 'antigravity.conversationTab';
 const SAVED_TABS_KEY = 'antigravity.nativeTabs.savedTabs';
 
 let isDeactivating = false;
+let activePersistTimer = null;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -253,6 +255,7 @@ class AgyLocalProxy {
     this.server = null;
     this.proxyPort = 0;
     this.targetUrl = null;
+    this._startPromise = null;
   }
 
   async ensureStarted(baseUrl) {
@@ -260,8 +263,12 @@ class AgyLocalProxy {
     if (this.server && this.proxyPort) {
       return `http://127.0.0.1:${this.proxyPort}`;
     }
+    if (this._startPromise) {
+      await this._startPromise;
+      return `http://127.0.0.1:${this.proxyPort}`;
+    }
 
-    await new Promise((resolve, reject) => {
+    this._startPromise = new Promise((resolve, reject) => {
       const server = http.createServer((req, res) => this.handleHttp(req, res));
       server.on('upgrade', (req, socket, head) => this.handleUpgrade(req, socket, head));
       server.on('error', reject);
@@ -274,13 +281,19 @@ class AgyLocalProxy {
       });
     });
 
+    try {
+      await this._startPromise;
+    } finally {
+      this._startPromise = null;
+    }
+
     return `http://127.0.0.1:${this.proxyPort}`;
   }
 
   shouldInjectHtml(req) {
     if (req.method !== 'GET') return false;
     const pathOnly = (req.url || '/').split('?')[0];
-    return pathOnly === '/' || pathOnly.startsWith('/c/');
+    return pathOnly === '/' || pathOnly.startsWith('/c/') || pathOnly.startsWith('/plugins');
   }
 
   getBodyStyleSnippet() {
@@ -387,11 +400,17 @@ class AgyLocalProxy {
           if(typeof orig!=="function")return;
           window.history[methodName]=function(state,title,url){
             var nextId=extractConvId(url);
+            var nextPath="";
+            try{nextPath=new URL(String(url||""),window.location.href).pathname;}catch(e){}
             if(initialConvId&&nextId&&nextId!==initialConvId){
               try{
                 document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",keyCode:27,bubbles:true,cancelable:true}));
               }catch(e){}
               postOpenConv(nextId);
+              return;
+            }
+            if(initialConvId&&nextPath==="/"){
+              postCmd("antigravity.startNewConversation");
               return;
             }
             if(!initialConvId&&nextId){
@@ -835,6 +854,7 @@ class AgyLocalProxy {
             const outHeaders = { ...proxyRes.headers };
             delete outHeaders['content-length'];
             delete outHeaders['content-encoding'];
+            delete outHeaders['transfer-encoding'];
             delete outHeaders['content-security-policy'];
             delete outHeaders['content-security-policy-report-only'];
             outHeaders['content-length'] = Buffer.byteLength(html, 'utf8');
@@ -863,7 +883,7 @@ class AgyLocalProxy {
     }
 
     const targetPort = Number(this.targetUrl.port) || (this.targetUrl.protocol === 'https:' ? 443 : 80);
-    const upstream = net.connect(targetPort, this.targetUrl.hostname, () => {
+    const onConnect = () => {
       const headerLines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
         const key = req.rawHeaders[i];
@@ -877,85 +897,22 @@ class AgyLocalProxy {
       if (head && head.length > 0) upstream.write(head);
       socket.pipe(upstream);
       upstream.pipe(socket);
-    });
+    };
+    const upstream =
+      this.targetUrl.protocol === 'https:'
+        ? tls.connect({ host: this.targetUrl.hostname, port: targetPort, rejectUnauthorized: false }, onConnect)
+        : net.connect(targetPort, this.targetUrl.hostname, onConnect);
 
     upstream.on('error', () => socket.destroy());
     socket.on('error', () => upstream.destroy());
   }
 
   dispose() {
+    this._startPromise = null;
     if (this.server) {
       this.server.close();
       this.server = null;
       this.proxyPort = 0;
-    }
-  }
-}
-
-class ConversationsTreeProvider {
-  constructor(openTabs, getServerInfo) {
-    this.openTabs = openTabs;
-    this.getServerInfo = getServerInfo;
-    this._onDidChangeTreeData = new vscode.EventEmitter();
-    this.onDidChangeTreeData = this._onDidChangeTreeData.event;
-  }
-
-  refresh() {
-    this._onDidChangeTreeData.fire();
-  }
-
-  getTreeItem(element) {
-    return element;
-  }
-
-  async getChildren() {
-    try {
-      const { baseUrl, csrfToken } = await this.getServerInfo(6000);
-      const conversations = await listConversations(baseUrl, csrfToken);
-      if (conversations.length === 0) {
-        const empty = new vscode.TreeItem('No conversations yet', vscode.TreeItemCollapsibleState.None);
-        empty.iconPath = new vscode.ThemeIcon('info');
-        return [empty];
-      }
-
-      return conversations.map((c) => {
-        const entry = this.openTabs.get(c.id);
-        const isOpen = Boolean(entry);
-        const tabStatus = entry?.status || 'idle';
-        const item = new vscode.TreeItem(c.title, vscode.TreeItemCollapsibleState.None);
-        item.contextValue = 'agyConversation';
-        item.conversationId = c.id;
-        item.conversationTitle = c.title;
-        const rel = formatRelativeTime(c.updateTime);
-        let badge = '';
-        if (c.needsPermission || tabStatus === 'permission') badge = 'permission';
-        else if (c.isRunning || tabStatus === 'running') badge = 'running';
-        else if (tabStatus === 'done') badge = 'done';
-        else if (isOpen) badge = 'open';
-        item.description = badge ? `${rel ? `${rel} · ` : ''}${badge}` : rel;
-        item.tooltip = `${c.title}\n${c.id}`;
-        if (c.needsPermission || tabStatus === 'permission') {
-          item.iconPath = new vscode.ThemeIcon('warning', new vscode.ThemeColor('charts.yellow'));
-        } else if (c.isRunning || tabStatus === 'running') {
-          item.iconPath = new vscode.ThemeIcon('sync~spin', new vscode.ThemeColor('charts.blue'));
-        } else if (tabStatus === 'done') {
-          item.iconPath = new vscode.ThemeIcon('pass-filled', new vscode.ThemeColor('charts.green'));
-        } else if (isOpen) {
-          item.iconPath = new vscode.ThemeIcon('comment-discussion', new vscode.ThemeColor('charts.green'));
-        } else {
-          item.iconPath = new vscode.ThemeIcon('comment');
-        }
-        item.command = {
-          command: 'antigravity.openSpecificConversationTab',
-          title: 'Open Conversation in Editor Tab',
-          arguments: [c.id, c.title],
-        };
-        return item;
-      });
-    } catch {
-      const waiting = new vscode.TreeItem('Waiting for Antigravity server…', vscode.TreeItemCollapsibleState.None);
-      waiting.iconPath = new vscode.ThemeIcon('loading~spin');
-      return [waiting];
     }
   }
 }
@@ -975,8 +932,20 @@ async function activate(context) {
   let capturedApiImpl = null;
   let capturedDelegate = null;
 
-  /** @type {Map<string, { panel: vscode.WebviewPanel, conversationId: string, title: string, status: string, titleTimer?: NodeJS.Timeout }>} */
+  let resolveRendererReady = null;
+  const rendererReadyPromise = new Promise((resolve) => {
+    resolveRendererReady = resolve;
+  });
+
+  const conversationWebviews = new WeakSet();
+  const proxiedWebviews = new WeakSet();
+  const pendingWebviewStates = new WeakMap();
+  const readyShellWebviews = new WeakSet();
+  const pendingTabActions = new WeakMap();
+
+  /** @type {Map<string, { panel: vscode.WebviewPanel, conversationId: string, title: string, status: string, titleTimer?: NodeJS.Timeout, overlayReady: boolean, pendingOverlayOpen: boolean }>} */
   const openTabs = new Map();
+  const deserializingPromises = new Set();
   let untitledCounter = 0;
   let activePanelEntry = null;
   let lastActivePanelEntry = null;
@@ -985,17 +954,16 @@ async function activate(context) {
   let restoringSavedTabs = false;
   let startupRestoreCompleted = false;
 
-  const isSidebarMode = () =>
-    Boolean(vscode.workspace.getConfiguration('antigravity').get('useSidebarPanel', false));
-
   const getServerInfo = async (timeoutMs = 15000) => {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const cfgUrl = vscode.workspace.getConfiguration('antigravity').get('serverUrl', '').trim();
+      const cachedUrl = capturedRenderer?.cachedServerInfo?.effectiveUrl;
       const port = origExports?.port || origExports?.client?.port;
       const csrfToken = origExports?.csrfToken || origExports?.client?.csrfToken || '';
       if (cfgUrl) return { baseUrl: cfgUrl.replace(/\/+$/, ''), csrfToken };
       if (port) return { baseUrl: `http://127.0.0.1:${port}`, csrfToken };
+      if (cachedUrl) return { baseUrl: String(cachedUrl).replace(/\/+$/, ''), csrfToken };
       await sleep(200);
     }
     throw new Error('Antigravity language server port is not ready yet.');
@@ -1018,32 +986,21 @@ async function activate(context) {
     entry.panel.iconPath = tabIcons[entry.status] || tabIcons.idle;
   };
 
-  const treeProvider = { refresh() {} };
-
   let pickStatusItem = null;
   let newStatusItem = null;
-  let auxStatusItem = null;
-  let termStatusItem = null;
-  let moreStatusItem = null;
-
-  const updateContextualStatusBar = () => {
-    const hasActiveChatTab = Boolean(activePanelEntry && activePanelEntry.panel.active);
-    const show = vscode.workspace.getConfiguration('antigravity').get('showStatusBarButtons', true);
-    for (const item of [auxStatusItem, termStatusItem, moreStatusItem]) {
-      if (!item) continue;
-      if (show && hasActiveChatTab) item.show();
-      else item.hide();
-    }
-  };
 
   const isConversationTab = (tab) =>
     tab?.input instanceof vscode.TabInputWebview &&
     typeof tab.input.viewType === 'string' &&
     tab.input.viewType.endsWith(CONVERSATION_PANEL_TYPE);
 
-  const persistOpenTabs = () => {
+  const stripStatusPrefix = (label) => String(label || '').replace(/^[⚠✦✓]\s+/, '');
+
+  const flushPersistOpenTabs = () => {
     if (isDeactivating || restoringSavedTabs || !startupRestoreCompleted) return;
     const entries = Array.from(openTabs.values()).filter((e) => Boolean(e.conversationId));
+    const prevSaved = context.workspaceState.get(SAVED_TABS_KEY, []);
+    const prevList = Array.isArray(prevSaved) ? prevSaved : [];
     const ordered = [];
     const seen = new Set();
 
@@ -1063,6 +1020,41 @@ async function activate(context) {
               title: match.title || 'Antigravity Chat',
               viewColumn: match.panel.viewColumn || vscode.ViewColumn.One,
               active: Boolean(match.panel.active),
+            });
+            continue;
+          }
+          // Preserve sleeping (not-yet-deserialized background) conversation tabs from prevSaved.
+          const cleanLabel = truncateTitle(stripStatusPrefix(tab.label));
+          const sleepingMatch =
+            prevList.find(
+              (s) =>
+                s?.conversationId &&
+                !seen.has(s.conversationId) &&
+                !openTabs.has(s.conversationId) &&
+                truncateTitle(s.title || '') === cleanLabel &&
+                (s.viewColumn || vscode.ViewColumn.One) === group.viewColumn
+            ) ||
+            prevList.find(
+              (s) =>
+                s?.conversationId &&
+                !seen.has(s.conversationId) &&
+                !openTabs.has(s.conversationId) &&
+                truncateTitle(s.title || '') === cleanLabel
+            ) ||
+            prevList.find(
+              (s) =>
+                s?.conversationId &&
+                !seen.has(s.conversationId) &&
+                !openTabs.has(s.conversationId) &&
+                (s.viewColumn || vscode.ViewColumn.One) === group.viewColumn
+            );
+          if (sleepingMatch) {
+            seen.add(sleepingMatch.conversationId);
+            ordered.push({
+              conversationId: sleepingMatch.conversationId,
+              title: sleepingMatch.title || stripStatusPrefix(tab.label) || 'Antigravity Chat',
+              viewColumn: group.viewColumn || vscode.ViewColumn.One,
+              active: Boolean(tab.isActive),
             });
           }
         }
@@ -1084,7 +1076,24 @@ async function activate(context) {
     context.workspaceState.update(SAVED_TABS_KEY, ordered);
   };
 
-  const ensureProxyReady = async () => {
+  const persistOpenTabs = ({ immediate = false } = {}) => {
+    if (isDeactivating || restoringSavedTabs || !startupRestoreCompleted) return;
+    if (activePersistTimer) {
+      clearTimeout(activePersistTimer);
+      activePersistTimer = null;
+    }
+    if (immediate) {
+      flushPersistOpenTabs();
+      return;
+    }
+    // Debounce removals/disposals so VS Code's shutdown panel-teardown cannot wipe saved tabs before deactivate().
+    activePersistTimer = setTimeout(() => {
+      activePersistTimer = null;
+      flushPersistOpenTabs();
+    }, 350);
+  };
+
+  const ensureProxyReady = async (explicitBaseUrl = '') => {
     const cfg = vscode.workspace.getConfiguration('antigravity');
     const needsProxy =
       cfg.get('enableCliKeyboardFlow', true) ||
@@ -1092,17 +1101,40 @@ async function activate(context) {
       cfg.get('disableSeasonalTheme', true);
     if (!needsProxy) return;
     try {
-      const { baseUrl } = await getServerInfo(15000);
+      const baseUrl = explicitBaseUrl || (await getServerInfo(15000)).baseUrl;
       await proxy.ensureStarted(baseUrl);
     } catch (err) {
       output.appendLine(`[proxy] pre-start skipped: ${err.message}`);
     }
   };
 
+  const safePostAction = (panel, action) => {
+    if (readyShellWebviews.has(panel.webview)) {
+      panel.webview.postMessage({ type: 'agy-native-tab-action', action });
+    } else {
+      const q = pendingTabActions.get(panel.webview) || [];
+      q.push(action);
+      pendingTabActions.set(panel.webview, q);
+    }
+  };
+
   const renderNativeTab = async (panel, conversationId, title) => {
+    if (!capturedRenderer) {
+      await Promise.race([rendererReadyPromise, sleep(15000)]);
+    }
     if (!capturedRenderer) {
       throw new Error('Antigravity WebviewRenderer not ready yet.');
     }
+    conversationWebviews.add(panel.webview);
+    proxiedWebviews.add(panel.webview);
+    readyShellWebviews.delete(panel.webview);
+    pendingWebviewStates.set(panel.webview, {
+      conversationId: conversationId || '',
+      title: title || panel.title || 'Antigravity Chat',
+    });
+    const entry = Array.from(openTabs.values()).find((e) => e.panel === panel);
+    if (entry) entry.overlayReady = false;
+
     await ensureProxyReady();
     panel.webview.options = {
       enableScripts: true,
@@ -1115,16 +1147,11 @@ async function activate(context) {
       location: 'sideBar',
       extraParams: '&defaultSidebarCollapsed=true',
     });
-    // Persist state inside webview for WebviewPanelSerializer restoration.
-    panel.webview.postMessage({
-      type: 'agy-native-set-state',
-      state: { conversationId: conversationId || '', title: title || panel.title || 'Antigravity Chat' },
-    });
   };
 
   let closeAuxTimer = null;
-  const enforceSidePanelClosed = () => {
-    if (isSidebarMode() || closeAuxTimer) return;
+  const enforceSidePanelClosedOnce = () => {
+    if (closeAuxTimer) return;
     closeAuxTimer = setTimeout(() => {
       closeAuxTimer = null;
       vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar').then(undefined, () => {});
@@ -1132,13 +1159,49 @@ async function activate(context) {
   };
 
   let pluginsPanel = null;
+  const renderPluginsPanel = async (panel) => {
+    if (!capturedRenderer) {
+      await Promise.race([rendererReadyPromise, sleep(15000)]);
+    }
+    if (!capturedRenderer) {
+      throw new Error('Antigravity renderer is not ready yet.');
+    }
+    proxiedWebviews.add(panel.webview);
+    await ensureProxyReady();
+    panel.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [context.extensionUri],
+    };
+    await capturedRenderer.renderJetskiIframe(panel, {
+      targetRoute: 'plugins',
+      type: 'settings',
+      location: 'sideBar',
+      extraParams: '&defaultSidebarCollapsed=true',
+    });
+  };
+
+  const wirePluginsPanel = (panel) => {
+    pluginsPanel = panel;
+    panel.iconPath = new vscode.ThemeIcon('plug');
+    panel.webview.onDidReceiveMessage((msg) => {
+      if (
+        msg &&
+        typeof msg === 'object' &&
+        msg.type === 'agy-native-tab-cmd' &&
+        typeof msg.command === 'string' &&
+        ALLOWED_IFRAME_COMMANDS.has(msg.command)
+      ) {
+        vscode.commands.executeCommand(msg.command);
+      }
+    });
+    panel.onDidDispose(() => {
+      if (pluginsPanel === panel) pluginsPanel = null;
+    });
+  };
+
   const openPluginsTabCmd = async () => {
     if (pluginsPanel) {
       pluginsPanel.reveal(pluginsPanel.viewColumn || vscode.ViewColumn.Active, false);
-      return;
-    }
-    if (!capturedRenderer) {
-      vscode.window.showErrorMessage('Antigravity renderer is not ready yet.');
       return;
     }
     const panel = vscode.window.createWebviewPanel(
@@ -1151,18 +1214,9 @@ async function activate(context) {
         localResourceRoots: [context.extensionUri],
       }
     );
-    panel.iconPath = new vscode.ThemeIcon('plug');
-    pluginsPanel = panel;
-    panel.onDidDispose(() => {
-      if (pluginsPanel === panel) pluginsPanel = null;
-    });
+    wirePluginsPanel(panel);
     try {
-      await capturedRenderer.renderJetskiIframe(panel, {
-        targetRoute: 'plugins',
-        type: 'settings',
-        location: 'sideBar',
-        extraParams: '&defaultSidebarCollapsed=true',
-      });
+      await renderPluginsPanel(panel);
     } catch (err) {
       output.appendLine(`[openPluginsTab] failed: ${err.message}`);
       vscode.window.showErrorMessage(`Failed to open Antigravity Plugins: ${err.message}`);
@@ -1236,7 +1290,12 @@ async function activate(context) {
 
     try {
       if (capturedApiImpl && typeof capturedApiImpl.searchConversations === 'function') {
-        const resp = await capturedApiImpl.searchConversations(q, 50);
+        const resp = await Promise.race([
+          capturedApiImpl.searchConversations(q, 50),
+          sleep(2000).then(() => {
+            throw new Error('RPC search timed out');
+          }),
+        ]);
         const arr = Array.isArray(resp) ? resp : resp?.results || resp?.conversations || [];
         if (Array.isArray(arr) && arr.length > 0) {
           return arr
@@ -1291,7 +1350,71 @@ async function activate(context) {
       (await getServerInfo(3000)
         .then(({ baseUrl, csrfToken }) => getConversationTitle(baseUrl, csrfToken, targetId))
         .catch(() => ''));
-    return openConversationInTab(targetId, freshTitle || 'Antigravity Chat');
+
+    // If this conversation already sits as a sleeping (un-deserialized) tab in tabGroups, replace it cleanly.
+    let targetViewColumn = vscode.ViewColumn.Active;
+    const prevSaved = context.workspaceState.get(SAVED_TABS_KEY, []);
+    const savedMatch = Array.isArray(prevSaved) ? prevSaved.find((s) => s?.conversationId === targetId) : null;
+    const matchTitle = truncateTitle(savedMatch?.title || freshTitle || '');
+    if (matchTitle && matchTitle !== 'New Conversation' && matchTitle !== 'Antigravity Chat') {
+      const liveValues = Array.from(openTabs.values());
+      for (const group of vscode.window.tabGroups.all) {
+        const sleepingTab = group.tabs.find(
+          (tab) =>
+            isConversationTab(tab) &&
+            truncateTitle(stripStatusPrefix(tab.label)) === matchTitle &&
+            !liveValues.some((e) => e.panel.viewColumn === group.viewColumn && e.panel.title === tab.label)
+        );
+        if (sleepingTab) {
+          targetViewColumn = group.viewColumn || vscode.ViewColumn.Active;
+          try {
+            await vscode.window.tabGroups.close(sleepingTab, true);
+          } catch {}
+          break;
+        }
+      }
+    }
+
+    return openConversationInTab(targetId, freshTitle || 'Antigravity Chat', { viewColumn: targetViewColumn });
+  };
+
+  const startTitleSync = (entry) => {
+    if (!entry.conversationId) return;
+    if (entry.titleTimer) {
+      clearInterval(entry.titleTimer);
+      entry.titleTimer = undefined;
+    }
+    const targetId = entry.conversationId;
+    let checks = 0;
+    entry.titleTimer = setInterval(async () => {
+      checks += 1;
+      if (checks > 20 || entry.conversationId !== targetId) {
+        clearInterval(entry.titleTimer);
+        entry.titleTimer = undefined;
+        return;
+      }
+      try {
+        const { baseUrl, csrfToken } = await getServerInfo(3000);
+        const freshTitle = await getConversationTitle(baseUrl, csrfToken, targetId);
+        if (freshTitle && freshTitle !== 'New Conversation' && freshTitle !== entry.title) {
+          entry.title = freshTitle;
+          applyTabAppearance(entry);
+          pendingWebviewStates.set(entry.panel.webview, {
+            conversationId: entry.conversationId,
+            title: entry.title,
+          });
+          if (readyShellWebviews.has(entry.panel.webview)) {
+            entry.panel.webview.postMessage({
+              type: 'agy-native-set-state',
+              state: { conversationId: entry.conversationId, title: entry.title },
+            });
+          }
+          persistOpenTabs({ immediate: true });
+        }
+      } catch {
+        // Ignore transient polling errors.
+      }
+    }, 6000);
   };
 
   const wirePanel = (panel, initialKey, conversationId, title) => {
@@ -1302,20 +1425,29 @@ async function activate(context) {
       title: title || panel.title || '',
       status: 'idle',
       titleTimer: undefined,
+      overlayReady: false,
+      pendingOverlayOpen: false,
     };
+    conversationWebviews.add(panel.webview);
+    proxiedWebviews.add(panel.webview);
     openTabs.set(key, entry);
     applyTabAppearance(entry);
     if (panel.active) {
       activePanelEntry = entry;
       lastActivePanelEntry = entry;
       if (capturedChatProvider) capturedChatProvider.view = panel;
+      if (capturedApiImpl && typeof capturedApiImpl.setChatFocused === 'function') {
+        capturedApiImpl.setChatFocused(true);
+      }
     }
-    persistOpenTabs();
+    persistOpenTabs({ immediate: Boolean(entry.conversationId) });
 
     const refreshOverlayOnPanel = async (query = '', includeArchived = false) => {
       try {
         const items = await buildOverlayItems({ query, includeArchived });
-        panel.webview.postMessage({ type: 'agy-overlay-data', query, items });
+        if (readyShellWebviews.has(panel.webview)) {
+          panel.webview.postMessage({ type: 'agy-overlay-data', query, items });
+        }
       } catch (err) {
         output.appendLine(`[overlay] refresh failed: ${err.message}`);
       }
@@ -1323,12 +1455,29 @@ async function activate(context) {
 
     panel.webview.onDidReceiveMessage(async (msg) => {
       if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'agy-overlay-ready') {
+        entry.overlayReady = true;
+        readyShellWebviews.add(panel.webview);
+        if (entry.pendingOverlayOpen) {
+          entry.pendingOverlayOpen = false;
+          panel.webview.postMessage({ type: 'agy-overlay-open', items: [] });
+          await refreshOverlayOnPanel('', false);
+        }
+        return;
+      }
       if (
         msg.type === 'agy-native-tab-cmd' &&
         typeof msg.command === 'string' &&
         ALLOWED_IFRAME_COMMANDS.has(msg.command)
       ) {
         vscode.commands.executeCommand(msg.command);
+      } else if (msg.type === 'agy-native-drop-uris' && Array.isArray(msg.uris) && msg.uris.length > 0) {
+        const items = msg.uris
+          .filter((u) => typeof u === 'string' && u.trim())
+          .map((u) => ({ type: 'file', uri: u.trim() }));
+        if (items.length > 0) {
+          vscode.commands.executeCommand('antigravity.addContext', items).then(undefined, () => {});
+        }
       } else if (
         msg.type === 'agy-native-bind-conversation' &&
         typeof msg.conversationId === 'string' &&
@@ -1346,18 +1495,32 @@ async function activate(context) {
         key = newId;
         entry.conversationId = newId;
         openTabs.set(key, entry);
-        panel.webview.postMessage({
-          type: 'agy-native-set-state',
-          state: { conversationId: newId, title: entry.title || 'Antigravity Chat' },
+        pendingWebviewStates.set(panel.webview, {
+          conversationId: newId,
+          title: entry.title || 'Antigravity Chat',
         });
-        persistOpenTabs();
+        if (readyShellWebviews.has(panel.webview)) {
+          panel.webview.postMessage({
+            type: 'agy-native-set-state',
+            state: { conversationId: newId, title: entry.title || 'Antigravity Chat' },
+          });
+        }
+        startTitleSync(entry);
+        persistOpenTabs({ immediate: true });
         try {
           const { baseUrl, csrfToken } = await getServerInfo(3000);
           const freshTitle = await getConversationTitle(baseUrl, csrfToken, newId);
           if (freshTitle && freshTitle !== 'New Conversation') {
             entry.title = freshTitle;
             applyTabAppearance(entry);
-            persistOpenTabs();
+            pendingWebviewStates.set(panel.webview, { conversationId: newId, title: freshTitle });
+            if (readyShellWebviews.has(panel.webview)) {
+              panel.webview.postMessage({
+                type: 'agy-native-set-state',
+                state: { conversationId: newId, title: freshTitle },
+              });
+            }
+            persistOpenTabs({ immediate: true });
           }
         } catch {}
       } else if (
@@ -1369,12 +1532,7 @@ async function activate(context) {
       } else if (msg.type === 'agy-overlay-search' || msg.type === 'agy-overlay-refresh') {
         await refreshOverlayOnPanel(msg.query || '', Boolean(msg.includeArchived));
       } else if (msg.type === 'agy-overlay-open-conv' && typeof msg.conversationId === 'string') {
-        const existing = openTabs.get(msg.conversationId);
-        if (existing) {
-          existing.panel.reveal(existing.panel.viewColumn || vscode.ViewColumn.Active, false);
-        } else {
-          await openConversationInTab(msg.conversationId, msg.title || 'Antigravity Chat');
-        }
+        await openOrRevealConversation(msg.conversationId, msg.title || 'Antigravity Chat');
       } else if (msg.type === 'agy-overlay-new-conv') {
         await newConversationTabCmd();
       } else if (msg.type === 'agy-overlay-open-plugins') {
@@ -1389,9 +1547,19 @@ async function activate(context) {
           if (targetEntry) {
             targetEntry.title = msg.title;
             applyTabAppearance(targetEntry);
-            persistOpenTabs();
+            pendingWebviewStates.set(targetEntry.panel.webview, {
+              conversationId: targetEntry.conversationId,
+              title: msg.title,
+            });
+            if (readyShellWebviews.has(targetEntry.panel.webview)) {
+              targetEntry.panel.webview.postMessage({
+                type: 'agy-native-set-state',
+                state: { conversationId: targetEntry.conversationId, title: msg.title },
+              });
+            }
+            persistOpenTabs({ immediate: true });
           }
-          await refreshOverlayOnPanel('', false);
+          await refreshOverlayOnPanel(msg.query || '', Boolean(msg.includeArchived));
         } catch (err) {
           vscode.window.showErrorMessage(`Failed to rename conversation: ${err.message}`);
         }
@@ -1399,7 +1567,7 @@ async function activate(context) {
         try {
           const { baseUrl, csrfToken } = await getServerInfo();
           await updateConversationAnnotations(baseUrl, csrfToken, msg.conversationId, { pinned: Boolean(msg.pinned) });
-          await refreshOverlayOnPanel('', false);
+          await refreshOverlayOnPanel(msg.query || '', Boolean(msg.includeArchived));
         } catch (err) {
           vscode.window.showErrorMessage(`Failed to pin conversation: ${err.message}`);
         }
@@ -1411,7 +1579,7 @@ async function activate(context) {
             const targetEntry = openTabs.get(msg.conversationId);
             if (targetEntry && targetEntry !== entry) targetEntry.panel.dispose();
           }
-          await refreshOverlayOnPanel('', !msg.archived);
+          await refreshOverlayOnPanel(msg.query || '', Boolean(msg.includeArchived));
         } catch (err) {
           vscode.window.showErrorMessage(`Failed to archive conversation: ${err.message}`);
         }
@@ -1427,7 +1595,9 @@ async function activate(context) {
           await deleteConversationRemote(baseUrl, csrfToken, msg.conversationId);
           const targetEntry = openTabs.get(msg.conversationId);
           if (targetEntry) targetEntry.panel.dispose();
-          if (openTabs.has(key)) await refreshOverlayOnPanel('', false);
+          if (openTabs.has(key)) {
+            await refreshOverlayOnPanel(msg.query || '', Boolean(msg.includeArchived));
+          }
         } catch (err) {
           vscode.window.showErrorMessage(`Failed to delete conversation: ${err.message}`);
         }
@@ -1438,7 +1608,7 @@ async function activate(context) {
             applyTabAppearance(tabEntry);
           }
         }
-        await refreshOverlayOnPanel('', false);
+        await refreshOverlayOnPanel(msg.query || '', Boolean(msg.includeArchived));
       }
     });
 
@@ -1453,7 +1623,6 @@ async function activate(context) {
         if (entry.status === 'done') {
           entry.status = 'idle';
           applyTabAppearance(entry);
-          treeProvider.refresh();
         }
       } else if (activePanelEntry === entry) {
         activePanelEntry = null;
@@ -1461,39 +1630,26 @@ async function activate(context) {
           capturedApiImpl.setChatFocused(false);
         }
       }
-      updateContextualStatusBar();
       persistOpenTabs();
     });
 
     if (conversationId) {
-      let checks = 0;
-      entry.titleTimer = setInterval(async () => {
-        checks += 1;
-        if (checks > 20) {
-          clearInterval(entry.titleTimer);
-          entry.titleTimer = undefined;
-          return;
-        }
-        try {
-          const { baseUrl, csrfToken } = await getServerInfo(3000);
-          const freshTitle = await getConversationTitle(baseUrl, csrfToken, conversationId);
-          if (freshTitle && freshTitle !== 'New Conversation') {
-            entry.title = freshTitle;
-            applyTabAppearance(entry);
-            treeProvider.refresh();
-            persistOpenTabs();
-          }
-        } catch {
-          // Ignore transient polling errors.
-        }
-      }, 6000);
+      startTitleSync(entry);
     }
 
     panel.onDidDispose(() => {
       if (entry.titleTimer) clearInterval(entry.titleTimer);
       if (openTabs.get(key) === entry) openTabs.delete(key);
-      if (activePanelEntry === entry) activePanelEntry = null;
-      if (lastActivePanelEntry === entry) lastActivePanelEntry = null;
+      if (activePanelEntry === entry) {
+        activePanelEntry = null;
+        if (capturedApiImpl && typeof capturedApiImpl.setChatFocused === 'function') {
+          capturedApiImpl.setChatFocused(false);
+        }
+      }
+      if (lastActivePanelEntry === entry) {
+        const remaining = Array.from(openTabs.values());
+        lastActivePanelEntry = remaining.length > 0 ? remaining[remaining.length - 1] : null;
+      }
       if (capturedApiImpl && Array.isArray(capturedApiImpl.views)) {
         const idx = capturedApiImpl.views.findIndex((v) => v.webview === panel.webview);
         if (idx > -1) {
@@ -1502,8 +1658,6 @@ async function activate(context) {
           } catch {}
         }
       }
-      updateContextualStatusBar();
-      treeProvider.refresh();
       persistOpenTabs();
     });
 
@@ -1628,7 +1782,6 @@ async function activate(context) {
       } else {
         await openConversationInTab('', 'New Conversation');
       }
-      treeProvider.refresh();
     } catch (err) {
       vscode.window.showErrorMessage(`Could not create Antigravity conversation tab: ${err.message}`);
     }
@@ -1637,10 +1790,16 @@ async function activate(context) {
   const openConversationPickerCmd = async () => {
     const entry = await ensureConversationTab({ preferBeside: false });
     if (!entry) return;
+    if (!entry.overlayReady || !readyShellWebviews.has(entry.panel.webview)) {
+      entry.pendingOverlayOpen = true;
+      return;
+    }
     entry.panel.webview.postMessage({ type: 'agy-overlay-open', items: [] });
     try {
       const items = await buildOverlayItems({ query: '', includeArchived: false });
-      entry.panel.webview.postMessage({ type: 'agy-overlay-data', query: '', items });
+      if (readyShellWebviews.has(entry.panel.webview)) {
+        entry.panel.webview.postMessage({ type: 'agy-overlay-data', query: '', items });
+      }
     } catch (err) {
       output.appendLine(`[openOverlay] initial load failed: ${err.message}`);
     }
@@ -1674,7 +1833,7 @@ async function activate(context) {
       vscode.window.showInformationMessage('Focus an Antigravity conversation tab first.');
       return;
     }
-    activePanelEntry.panel.webview.postMessage({ type: 'agy-native-tab-action', action });
+    safePostAction(activePanelEntry.panel, action);
   };
 
   const toggleMaximizeTabCmd = async () => {
@@ -1711,17 +1870,31 @@ async function activate(context) {
     for (const group of vscode.window.tabGroups.all) {
       const termTab = group.tabs.find((t) => isTerminalEditorTab(t));
       if (termTab) {
-        const idx = vscode.window.tabGroups.all.indexOf(group);
-        const matchingTerm = vscode.window.terminals.find((t) => t.name === termTab.label);
-        if (matchingTerm) {
-          matchingTerm.show(false);
+        // Prefer terminals explicitly created in an editor tab (never match a bottom-panel terminal of the same name).
+        const matchingEditorTerm = vscode.window.terminals.find((t) => {
+          const loc = t.creationOptions?.location;
+          return (
+            t.name === termTab.label &&
+            typeof loc === 'object' &&
+            loc !== null &&
+            'viewColumn' in loc &&
+            (loc.viewColumn === group.viewColumn || loc.viewColumn === vscode.ViewColumn.Active)
+          );
+        });
+        if (matchingEditorTerm) {
+          matchingEditorTerm.show(false);
           return;
         }
+        const idx = vscode.window.tabGroups.all.indexOf(group);
         const cmds = [
           'workbench.action.focusFirstEditorGroup',
           'workbench.action.focusSecondEditorGroup',
           'workbench.action.focusThirdEditorGroup',
           'workbench.action.focusFourthEditorGroup',
+          'workbench.action.focusFifthEditorGroup',
+          'workbench.action.focusSixthEditorGroup',
+          'workbench.action.focusSeventhEditorGroup',
+          'workbench.action.focusEighthEditorGroup',
         ];
         if (idx >= 0 && idx < cmds.length) {
           await vscode.commands.executeCommand(cmds[idx]);
@@ -1733,6 +1906,36 @@ async function activate(context) {
     await newTerminalTabCmd();
   };
 
+  let registerWebviewChain = Promise.resolve();
+  let reconnectingAllTabs = false;
+
+  const reconnectAllTabs = async () => {
+    if (reconnectingAllTabs) return;
+    reconnectingAllTabs = true;
+    try {
+      if (capturedRenderer && typeof capturedRenderer.refresh === 'function') {
+        capturedRenderer.refresh();
+      }
+      await ensureProxyReady();
+      for (const entry of Array.from(openTabs.values())) {
+        try {
+          await renderNativeTab(entry.panel, entry.conversationId, entry.title);
+        } catch (err) {
+          output.appendLine(`[reconnectAllTabs] failed for ${entry.conversationId || 'untitled'}: ${err.message}`);
+        }
+      }
+      if (pluginsPanel) {
+        try {
+          await renderPluginsPanel(pluginsPanel);
+        } catch (err) {
+          output.appendLine(`[reconnectAllTabs] plugins reload failed: ${err.message}`);
+        }
+      }
+    } finally {
+      reconnectingAllTabs = false;
+    }
+  };
+
   // --- Patch ExtensionApiImpl & WebviewRenderer Delegate once captured ---
   const patchCapturedInternals = (chatProvider) => {
     capturedChatProvider = chatProvider;
@@ -1740,20 +1943,32 @@ async function activate(context) {
     capturedApiImpl = capturedRenderer?.apiImpl || null;
     capturedDelegate = capturedRenderer?.delegate || null;
 
+    if (capturedRenderer && resolveRendererReady) {
+      resolveRendererReady();
+      resolveRendererReady = null;
+    }
+
     output.appendLine(
       `[patch] captured chatProvider=${Boolean(capturedChatProvider)} renderer=${Boolean(capturedRenderer)} apiImpl=${Boolean(capturedApiImpl)} delegate=${Boolean(capturedDelegate)}`
     );
 
-    // Mock ChatViewProvider sidebar methods so nothing can ever render into a right side panel.
+    // Mock ChatViewProvider sidebar methods & route backend recovery refreshes across ALL open tabs.
     if (capturedChatProvider && !capturedChatProvider.__agyPanelMocked) {
       capturedChatProvider.__agyPanelMocked = true;
       capturedChatProvider.resolveWebviewView = async () => {
-        enforceSidePanelClosed();
+        enforceSidePanelClosedOnce();
         await ensureConversationTab({ preferBeside: false });
       };
       capturedChatProvider.toggle = async () => {
-        enforceSidePanelClosed();
         await ensureConversationTab({ preferBeside: false });
+      };
+      capturedChatProvider.isVisible = () =>
+        Array.from(openTabs.values()).some((e) => Boolean(e.panel.visible));
+      capturedChatProvider.refresh = () => {
+        reconnectAllTabs().catch((err) => output.appendLine(`[refresh] failed: ${err.message}`));
+      };
+      capturedChatProvider.rerender = () => {
+        reconnectAllTabs().catch((err) => output.appendLine(`[rerender] failed: ${err.message}`));
       };
     }
 
@@ -1761,9 +1976,12 @@ async function activate(context) {
       capturedDelegate.__agyTabPatched = true;
       const origRenderWebviewHtml = capturedDelegate.renderWebviewHtml.bind(capturedDelegate);
 
-      // Proxy is pre-started in renderNativeTab() before renderJetskiIframe(), so mintBootstrapToken
-      // runs untouched against the real server and we synchronously rewrite the iframe origin here.
+      // Proxy is pre-started in renderNativeTab() / renderPluginsPanel() before renderJetskiIframe(), so
+      // mintBootstrapToken runs untouched against the real server and we only proxy/enhance our own tabs
+      // (leaving Settings & Artifact custom editors 100% native and untouched).
       capturedDelegate.renderWebviewHtml = function patchedRenderWebviewHtml(webview, serverUrl, iframeUrl, opts) {
+        const isConv = conversationWebviews.has(webview);
+        const isProxied = isConv || proxiedWebviews.has(webview);
         const cfg = vscode.workspace.getConfiguration('antigravity');
         const needsProxy =
           cfg.get('enableCliKeyboardFlow', true) ||
@@ -1772,67 +1990,149 @@ async function activate(context) {
 
         let finalServerUrl = serverUrl;
         let finalIframeUrl = iframeUrl;
-        if (needsProxy && serverUrl && proxy.server && proxy.proxyPort) {
+        if (isProxied && needsProxy && serverUrl && proxy.server && proxy.proxyPort) {
           try {
             const origOrigin = new URL(serverUrl).origin;
             const proxyOrigin = `http://127.0.0.1:${proxy.proxyPort}`;
+            // Keep proxy targetUrl aligned with the live server origin in case backend restarted on a new port.
+            proxy.targetUrl = new URL(origOrigin);
             finalServerUrl = proxyOrigin;
             finalIframeUrl = String(iframeUrl).replace(origOrigin, proxyOrigin);
           } catch {}
         }
 
         const res = origRenderWebviewHtml(webview, finalServerUrl, finalIframeUrl, opts);
-        if (typeof webview.html === 'string') {
-          const apiHook = `<script>(function(){
-            var origAcquire = window.acquireVsCodeApi;
-            if(typeof origAcquire === 'function'){
-              window.acquireVsCodeApi = function(){
-                if(!window.__agyVscodeApi){ window.__agyVscodeApi = origAcquire(); }
-                return window.__agyVscodeApi;
-              };
+        if (!isProxied || typeof webview.html !== 'string') {
+          return res;
+        }
+
+        const initialState = isConv ? pendingWebviewStates.get(webview) || null : null;
+        const initialStateJson = initialState ? JSON.stringify(initialState).replace(/</g, '\\u003c') : 'null';
+
+        const apiHook = `<script>(function(){
+          var origAcquire = window.acquireVsCodeApi;
+          if(typeof origAcquire === 'function'){
+            window.acquireVsCodeApi = function(){
+              if(!window.__agyVscodeApi){ window.__agyVscodeApi = origAcquire(); }
+              return window.__agyVscodeApi;
+            };
+            try{
+              var api = window.acquireVsCodeApi();
+              var initState = ${initialStateJson};
+              if(initState && api && typeof api.setState === 'function'){ api.setState(initState); }
+            }catch(e){}
+          }
+        })();</script>`;
+
+        const bridgeShim = `<script>(function(){
+          var frameEl = null;
+          function findFrame(){ return frameEl || (frameEl = document.querySelector('iframe')); }
+          function pushThemeToFrame(){
+            var f = findFrame();
+            if(!f || !f.contentWindow) return;
+            var style = getComputedStyle(document.documentElement);
+            var vars = {};
+            for(var i = 0; i < style.length; i++){
+              var name = style[i];
+              if(name.indexOf('--vscode-') === 0){
+                var val = style.getPropertyValue(name).trim();
+                if(val) vars[name] = val;
+              }
             }
-          })();</script>`;
-          const bridgeShim = `<script>(function(){
-            var frameEl = null;
-            function findFrame(){ return frameEl || (frameEl = document.querySelector('iframe')); }
-            function pushThemeToFrame(){
-              var f = findFrame();
-              if(!f || !f.contentWindow) return;
-              var style = getComputedStyle(document.documentElement);
-              var vars = {};
-              for(var i = 0; i < style.length; i++){
-                var name = style[i];
-                if(name.indexOf('--vscode-') === 0){
-                  var val = style.getPropertyValue(name).trim();
-                  if(val) vars[name] = val;
+            var isDark = document.body.classList.contains('vscode-dark') || document.body.classList.contains('vscode-high-contrast');
+            try{ f.contentWindow.postMessage({type:'agy-native-theme-sync', isDark:isDark, vars:vars}, '*'); }catch(e){}
+          }
+          window.addEventListener('message', function(ev){
+            if(!ev.data || typeof ev.data !== 'object') return;
+            var t = ev.data.type;
+            if(t === 'agy-native-theme-request'){
+              ev.stopImmediatePropagation();
+              pushThemeToFrame();
+            } else if(t === 'agy-native-tab-cmd' || t === 'agy-native-open-conversation' || t === 'agy-native-bind-conversation'){
+              ev.stopImmediatePropagation();
+              try{ window.__agyVscodeApi && window.__agyVscodeApi.postMessage(ev.data); }catch(e){}
+            } else if(t === 'agy-native-tab-action'){
+              ev.stopImmediatePropagation();
+              try{ var f = findFrame(); if(f && f.contentWindow) f.contentWindow.postMessage(ev.data, '*'); }catch(e){}
+            } else if(t === 'agy-native-set-state'){
+              ev.stopImmediatePropagation();
+              try{ window.__agyVscodeApi && window.__agyVscodeApi.setState(ev.data.state); }catch(e){}
+            }
+          });
+          ${isConv ? `
+          document.addEventListener('dragover', function(ev){
+            if(!ev.dataTransfer) return;
+            var types = Array.from(ev.dataTransfer.types || []);
+            if(types.indexOf('text/uri-list') !== -1 || types.indexOf('codeeditors') !== -1 || types.indexOf('Files') !== -1){
+              ev.preventDefault();
+              ev.dataTransfer.dropEffect = 'copy';
+            }
+          }, true);
+          document.addEventListener('drop', function(ev){
+            if(!ev.dataTransfer) return;
+            var uris = [];
+            try{
+              var uriList = ev.dataTransfer.getData('text/uri-list');
+              if(uriList){
+                uriList.split(/\\r?\\n/).forEach(function(line){
+                  var s = line.trim();
+                  if(s && s[0] !== '#') uris.push(s);
+                });
+              }
+            }catch(e){}
+            if(uris.length === 0){
+              try{
+                var editorsRaw = ev.dataTransfer.getData('codeeditors');
+                if(editorsRaw){
+                  var arr = JSON.parse(editorsRaw);
+                  if(Array.isArray(arr)){
+                    arr.forEach(function(it){
+                      if(it && typeof it.resource === 'string') uris.push(it.resource);
+                    });
+                  }
                 }
-              }
-              var isDark = document.body.classList.contains('vscode-dark') || document.body.classList.contains('vscode-high-contrast');
-              try{ f.contentWindow.postMessage({type:'agy-native-theme-sync', isDark:isDark, vars:vars}, '*'); }catch(e){}
+              }catch(e){}
             }
-            window.addEventListener('message', function(ev){
-              if(!ev.data || typeof ev.data !== 'object') return;
-              if(ev.data.type === 'agy-native-theme-request'){
-                pushThemeToFrame();
-              } else if(ev.data.type === 'agy-native-tab-cmd' || ev.data.type === 'agy-native-open-conversation' || ev.data.type === 'agy-native-bind-conversation'){
-                try{ window.__agyVscodeApi && window.__agyVscodeApi.postMessage(ev.data); }catch(e){}
-              } else if(ev.data.type === 'agy-native-tab-action'){
-                try{ var f = findFrame(); if(f && f.contentWindow) f.contentWindow.postMessage(ev.data, '*'); }catch(e){}
-              } else if(ev.data.type === 'agy-native-set-state'){
-                try{ window.__agyVscodeApi && window.__agyVscodeApi.setState(ev.data.state); }catch(e){}
+            if(uris.length === 0 && ev.dataTransfer.files && ev.dataTransfer.files.length > 0){
+              for(var i = 0; i < ev.dataTransfer.files.length; i++){
+                var p = ev.dataTransfer.files[i].path;
+                if(p) uris.push('file://' + encodeURI(p));
               }
-            });
-            var mo = new MutationObserver(pushThemeToFrame);
-            mo.observe(document.documentElement, {attributes:true, attributeFilter:['style','class']});
-            mo.observe(document.body, {attributes:true, attributeFilter:['class']});
-            setTimeout(pushThemeToFrame, 400);
-            setTimeout(pushThemeToFrame, 1200);
-          })();</script>`;
-          const overlayHtml = getOverlayInjectionSnippet();
-          let out = webview.html;
-          if (out.includes('<head>')) out = out.replace('<head>', () => `<head>${apiHook}`);
-          if (out.includes('</body>')) out = out.replace('</body>', () => `${overlayHtml}${bridgeShim}</body>`);
-          webview.html = out;
+            }
+            if(uris.length > 0){
+              ev.preventDefault();
+              ev.stopPropagation();
+              try{ window.__agyVscodeApi && window.__agyVscodeApi.postMessage({type:'agy-native-drop-uris', uris:uris}); }catch(e){}
+            }
+          }, true);` : ''}
+          var mo = new MutationObserver(pushThemeToFrame);
+          mo.observe(document.documentElement, {attributes:true, attributeFilter:['style','class']});
+          mo.observe(document.body, {attributes:true, attributeFilter:['class']});
+          setTimeout(pushThemeToFrame, 400);
+          setTimeout(pushThemeToFrame, 1200);
+        })();</script>`;
+
+        const overlayHtml = isConv ? getOverlayInjectionSnippet() : '';
+        let out = webview.html;
+        if (out.includes('<head>')) out = out.replace('<head>', () => `<head>${apiHook}`);
+        // Inject overlay + bridgeShim BEFORE bridge.js so stopImmediatePropagation() suppresses bridge.js "Unknown message" errors.
+        const bridgeScriptMatch = out.match(/<script\s+src="[^"]*bridge\.js[^"]*"><\/script>/);
+        if (bridgeScriptMatch) {
+          out = out.replace(bridgeScriptMatch[0], () => `${overlayHtml}${bridgeShim}${bridgeScriptMatch[0]}`);
+        } else if (out.includes('</body>')) {
+          out = out.replace('</body>', () => `${overlayHtml}${bridgeShim}</body>`);
+        }
+        webview.html = out;
+
+        if (isConv) {
+          readyShellWebviews.add(webview);
+          const queued = pendingTabActions.get(webview);
+          if (queued && queued.length > 0) {
+            pendingTabActions.delete(webview);
+            for (const act of queued) {
+              webview.postMessage({ type: 'agy-native-tab-action', action: act });
+            }
+          }
         }
         return res;
       };
@@ -1842,36 +2142,99 @@ async function activate(context) {
       capturedApiImpl.__agyTabPatched = true;
       const origRegisterWebview = capturedApiImpl.registerWebview.bind(capturedApiImpl);
       const origGetMainInstance = capturedApiImpl.getMainInstance.bind(capturedApiImpl);
-      const origEnsureMainInstance = capturedApiImpl.ensureMainInstance.bind(capturedApiImpl);
       const origFocusChatView = capturedApiImpl.focusChatView.bind(capturedApiImpl);
-      const origCloseChatView = capturedApiImpl.closeChatView.bind(capturedApiImpl);
+      const origSetChatFocused =
+        typeof capturedApiImpl.setChatFocused === 'function'
+          ? capturedApiImpl.setChatFocused.bind(capturedApiImpl)
+          : null;
 
-      // Preserve all other open main conversation tabs when registering a new tab!
-      capturedApiImpl.registerWebview = async function patchedRegisterWebview(viewOrPanel, type) {
-        if (type !== 'main' || isSidebarMode()) {
+      // Serialize registerWebview via a Promise mutex so concurrent multi-tab restorations never corrupt this.views.
+      capturedApiImpl.registerWebview = function patchedRegisterWebview(viewOrPanel, type) {
+        if (type !== 'main') {
           return origRegisterWebview(viewOrPanel, type);
         }
-        const otherMains = [];
-        for (let i = this.views.length - 1; i >= 0; i--) {
-          const v = this.views[i];
-          if (v.type === 'main' && v.webview !== viewOrPanel.webview) {
-            otherMains.unshift(this.views.splice(i, 1)[0]);
-          }
-        }
-        try {
-          return await origRegisterWebview(viewOrPanel, type);
-        } finally {
-          for (const other of otherMains) {
-            if (!this.views.includes(other)) {
-              this.views.push(other);
+        const task = registerWebviewChain.then(async () => {
+          const otherMains = [];
+          for (let i = this.views.length - 1; i >= 0; i--) {
+            const v = this.views[i];
+            if (v.type === 'main' && v.webview !== viewOrPanel.webview) {
+              otherMains.unshift(this.views.splice(i, 1)[0]);
             }
           }
-        }
+          try {
+            return await origRegisterWebview(viewOrPanel, type);
+          } finally {
+            for (const other of otherMains) {
+              if (!this.views.includes(other)) {
+                this.views.push(other);
+              }
+            }
+          }
+        });
+        registerWebviewChain = task.catch(() => {});
+        return task;
       };
 
-      // Route native commands (addFileToChat, insertSnippet, toggleModelSelector, etc.) to the focused tab!
+      // Prevent stale blur events from inactive chat tabs overwriting chatFocused=false when switching between chat tabs.
+      if (origSetChatFocused) {
+        capturedApiImpl.setChatFocused = function patchedSetChatFocused(focused) {
+          if (!focused && activePanelEntry && activePanelEntry.panel.active) {
+            return;
+          }
+          return origSetChatFocused(focused);
+        };
+      }
+
+      // Multi-tab safe handleDidChangeUrl: NEVER disposeAllDiffZones() merely because a 2nd tab opened or restored.
+      if (typeof capturedApiImpl.handleDidChangeUrl === 'function') {
+        capturedApiImpl.handleDidChangeUrl = async function patchedHandleDidChangeUrl(instance, payload) {
+          if (!instance || instance.type !== 'main' || !payload?.path) return;
+          const isActiveInstance =
+            !activePanelEntry || activePanelEntry.panel.webview === instance.webview;
+          if (!isActiveInstance) return;
+          const m = String(payload.path).match(/^\/c\/([^/?#]+)$/);
+          if (m) {
+            const nextId = m[1];
+            const prevId = context.workspaceState.get('lastConversationId');
+            context.workspaceState.update('lastConversationId', nextId);
+            if (prevId !== nextId && this.onDidChangeConversationEmitter) {
+              this.onDidChangeConversationEmitter.fire(nextId);
+            }
+          }
+        };
+      }
+
+      // Multi-tab accurate desktop notification visibility check (instead of comparing against single stale lastConversationId).
+      if (typeof capturedApiImpl.showBrowserNotification === 'function') {
+        capturedApiImpl.showBrowserNotification = async function patchedShowBrowserNotification(req) {
+          const notifId = req?.payload?.id;
+          if (notifId) {
+            if (this.sentNotificationIds?.has(notifId)) return {};
+            if (this.sentNotificationIds) {
+              this.sentNotificationIds.add(notifId);
+              if (this.sentNotificationIds.size > 50) {
+                const oldest = this.sentNotificationIds.values().next().value;
+                if (oldest !== undefined) this.sentNotificationIds.delete(oldest);
+              }
+            }
+          }
+          const cascadeId = req?.payload?.cascadeId;
+          const entry = cascadeId ? openTabs.get(cascadeId) : null;
+          const isConvVisible = Boolean(entry && entry.panel.visible && entry.panel.active);
+          if (vscode.window.state.focused && isConvVisible) {
+            return {};
+          }
+          if (this.browserNotificationDelegate?.showBrowserNotification) {
+            await this.browserNotificationDelegate.showBrowserNotification(req, {
+              isConversationVisible: isConvVisible,
+            });
+          }
+          return {};
+        };
+      }
+
+      // Route native commands (addFileToChat, insertSnippet, toggleModelSelector, etc.) to the focused tab.
       capturedApiImpl.getMainInstance = function patchedGetMainInstance() {
-        if (isSidebarMode()) return origGetMainInstance();
         const preferred = activePanelEntry || lastActivePanelEntry;
         if (preferred) {
           const match = this.views.find((v) => v.type === 'main' && v.webview === preferred.panel.webview);
@@ -1880,9 +2243,8 @@ async function activate(context) {
         return origGetMainInstance();
       };
 
-      // Never try to focus the hidden sidebar view; open/reveal a tab instead!
+      // Never try to focus the removed sidebar view; open/reveal a tab instead.
       capturedApiImpl.ensureMainInstance = async function patchedEnsureMainInstance() {
-        if (isSidebarMode()) return origEnsureMainInstance();
         const existing = this.getMainInstance();
         if (existing) {
           await existing.ready;
@@ -1904,7 +2266,6 @@ async function activate(context) {
       };
 
       capturedApiImpl.focusChatView = async function patchedFocusChatView(instance) {
-        if (isSidebarMode()) return origFocusChatView(instance);
         const matchEntry = Array.from(openTabs.values()).find((e) => e.panel.webview === instance?.webview);
         if (matchEntry) {
           matchEntry.panel.reveal(matchEntry.panel.viewColumn || vscode.ViewColumn.Active, false);
@@ -1912,8 +2273,7 @@ async function activate(context) {
         return origFocusChatView(instance);
       };
 
-      capturedApiImpl.closeChatView = async function patchedCloseChatView(instance) {
-        if (isSidebarMode()) return origCloseChatView(instance);
+      capturedApiImpl.closeChatView = async function patchedCloseChatView() {
         if (typeof this.setChatFocused === 'function') this.setChatFocused(false);
         await focusCodeEditorCmd();
       };
@@ -1929,6 +2289,11 @@ async function activate(context) {
         }
         if (origOpenConversation) return origOpenConversation(cascadeId, navPath);
       };
+
+      // Sync chatFocused immediately if a restored chat tab is already active on startup.
+      if (activePanelEntry && activePanelEntry.panel.active && typeof capturedApiImpl.setChatFocused === 'function') {
+        capturedApiImpl.setChatFocused(true);
+      }
     }
   };
 
@@ -1945,6 +2310,9 @@ async function activate(context) {
     'antigravity.toggleChatFocus',
     'antigravity.toggleAgent.maximize',
     'antigravity.toggleAgent.close',
+    'antigravity.moveBetweenEditorAndSidebar',
+    'antigravity.reconnect',
+    'antigravity.resetConversation',
     'antigravity.dynamic.conversation.selectPrevious',
     'antigravity.dynamic.conversation.selectNext',
   ]);
@@ -1952,9 +2320,90 @@ async function activate(context) {
   const focusTabAndComposer = async () => {
     const entry = await ensureConversationTab({ preferBeside: false });
     if (entry) {
-      entry.panel.webview.postMessage({ type: 'agy-native-tab-action', action: 'focusComposer' });
+      safePostAction(entry.panel, 'focusComposer');
     }
   };
+
+  // Register WebviewPanelSerializers BEFORE awaiting origExt.activate() so VS Code never stalls waiting on v.start().
+  const claimedRecoveryIds = new Set();
+  context.subscriptions.push(
+    vscode.window.registerWebviewPanelSerializer(CONVERSATION_PANEL_TYPE, {
+      async deserializeWebviewPanel(webviewPanel, state) {
+        restoredAnyTab = true;
+        const job = (async () => {
+          let conversationId = typeof state?.conversationId === 'string' ? state.conversationId.trim() : '';
+          let title = (typeof state?.title === 'string' && state.title) || webviewPanel.title || 'Antigravity Chat';
+
+          // Recover legacy empty-state serialized tabs from SAVED_TABS_KEY instead of spawning blank duplicates.
+          if (!conversationId) {
+            const savedTabs = context.workspaceState.get(SAVED_TABS_KEY, []);
+            if (Array.isArray(savedTabs) && savedTabs.length > 0) {
+              const cleanPanelTitle = String(title).replace(/^[⚠✦✓]\s+/, '');
+              const candidate =
+                savedTabs.find(
+                  (s) =>
+                    s?.conversationId &&
+                    !openTabs.has(s.conversationId) &&
+                    !claimedRecoveryIds.has(s.conversationId) &&
+                    truncateTitle(s.title || '') === truncateTitle(cleanPanelTitle)
+                ) ||
+                savedTabs.find(
+                  (s) =>
+                    s?.conversationId &&
+                    !openTabs.has(s.conversationId) &&
+                    !claimedRecoveryIds.has(s.conversationId) &&
+                    (s.viewColumn || vscode.ViewColumn.One) === (webviewPanel.viewColumn || vscode.ViewColumn.One)
+                ) ||
+                savedTabs.find(
+                  (s) =>
+                    s?.conversationId &&
+                    !openTabs.has(s.conversationId) &&
+                    !claimedRecoveryIds.has(s.conversationId)
+                );
+              if (candidate) {
+                conversationId = candidate.conversationId;
+                title = candidate.title || title;
+                claimedRecoveryIds.add(conversationId);
+              }
+            }
+          }
+
+          if (conversationId) {
+            const existing = openTabs.get(conversationId);
+            if (existing) {
+              existing.panel.reveal(existing.panel.viewColumn || vscode.ViewColumn.Active, true);
+              webviewPanel.dispose();
+              return;
+            }
+          }
+
+          const key = conversationId || `__restored_${++untitledCounter}`;
+          wirePanel(webviewPanel, key, conversationId, title);
+          try {
+            await renderNativeTab(webviewPanel, conversationId, title);
+          } catch (err) {
+            output.appendLine(`[deserializeWebviewPanel] render failed: ${err.message}`);
+          }
+        })();
+        deserializingPromises.add(job);
+        try {
+          await job;
+        } finally {
+          deserializingPromises.delete(job);
+        }
+      },
+    }),
+    vscode.window.registerWebviewPanelSerializer('antigravity.pluginsTab', {
+      async deserializeWebviewPanel(webviewPanel) {
+        wirePluginsPanel(webviewPanel);
+        try {
+          await renderPluginsPanel(webviewPanel);
+        } catch (err) {
+          output.appendLine(`[deserializePluginsTab] render failed: ${err.message}`);
+        }
+      },
+    })
+  );
 
   vscode.window.registerWebviewViewProvider = function hookedRegisterWebviewViewProvider(viewId, provider, options) {
     if (viewId === 'antigravity.panel') {
@@ -1985,6 +2434,12 @@ async function activate(context) {
         }
         if (command === 'antigravity.toggleAgent.maximize') return toggleMaximizeTabCmd();
         if (command === 'antigravity.toggleAgent.close') return focusCodeEditorCmd();
+        if (command === 'antigravity.moveBetweenEditorAndSidebar') return focusTabAndComposer();
+        if (command === 'antigravity.reconnect') return reconnectAllTabs();
+        if (command === 'antigravity.resetConversation') {
+          await context.workspaceState.update('lastConversationId', undefined);
+          return reconnectAllTabs();
+        }
         if (command === 'antigravity.dynamic.conversation.selectPrevious') return cycleConversationTab(-1);
         if (command === 'antigravity.dynamic.conversation.selectNext') return cycleConversationTab(1);
       };
@@ -2000,7 +2455,7 @@ async function activate(context) {
     vscode.commands.registerCommand = origRegisterCommand;
   }
 
-  // Register antigravity.panel.focus as a drop-in mock (since the sidebar view is removed from package.json).
+  // Register antigravity.panel.focus & antigravity.openChatView as drop-in aliases.
   if (!interceptedOriginals.has('antigravity.panel.focus')) {
     try {
       context.subscriptions.push(
@@ -2010,47 +2465,10 @@ async function activate(context) {
   }
   try {
     context.subscriptions.push(
-      vscode.commands.registerCommand('antigravity.focusChatTab', focusTabAndComposer)
+      vscode.commands.registerCommand('antigravity.focusChatTab', focusTabAndComposer),
+      vscode.commands.registerCommand('antigravity.openChatView', focusTabAndComposer)
     );
   } catch {}
-
-  // WebviewPanelSerializer for restoring tabs (and Plugins tab) across IDE restarts.
-  context.subscriptions.push(
-    vscode.window.registerWebviewPanelSerializer(CONVERSATION_PANEL_TYPE, {
-      async deserializeWebviewPanel(webviewPanel, state) {
-        restoredAnyTab = true;
-        const conversationId = typeof state?.conversationId === 'string' ? state.conversationId : '';
-        const title = (typeof state?.title === 'string' && state.title) || webviewPanel.title || 'Antigravity Chat';
-        const key = conversationId || `__restored_${++untitledCounter}`;
-        wirePanel(webviewPanel, key, conversationId, title);
-        try {
-          await renderNativeTab(webviewPanel, conversationId, title);
-        } catch (err) {
-          output.appendLine(`[deserializeWebviewPanel] render failed: ${err.message}`);
-        }
-      },
-    }),
-    vscode.window.registerWebviewPanelSerializer('antigravity.pluginsTab', {
-      async deserializeWebviewPanel(webviewPanel) {
-        pluginsPanel = webviewPanel;
-        webviewPanel.iconPath = new vscode.ThemeIcon('plug');
-        webviewPanel.onDidDispose(() => {
-          if (pluginsPanel === webviewPanel) pluginsPanel = null;
-        });
-        try {
-          await ensureProxyReady();
-          await capturedRenderer.renderJetskiIframe(webviewPanel, {
-            targetRoute: 'plugins',
-            type: 'settings',
-            location: 'sideBar',
-            extraParams: '&defaultSidebarCollapsed=true',
-          });
-        } catch (err) {
-          output.appendLine(`[deserializePluginsTab] render failed: ${err.message}`);
-        }
-      },
-    })
-  );
 
   // Additional tab & conversation management commands.
   const resolveTargetConversation = async (arg) => {
@@ -2112,7 +2530,7 @@ async function activate(context) {
     vscode.commands.registerCommand('antigravity.openSpecificConversationTab', (id, title) =>
       openConversationInTab(id, title)
     ),
-    vscode.commands.registerCommand('antigravity.refreshConversations', () => treeProvider.refresh()),
+    vscode.commands.registerCommand('antigravity.refreshConversations', () => {}),
     vscode.commands.registerCommand('antigravity.reloadActiveTab', reloadActiveTabCmd),
     vscode.commands.registerCommand('antigravity.toggleAuxPane', () => sendActionToActiveTab('toggleAuxPane')),
     vscode.commands.registerCommand('antigravity.toggleBottomTerminal', () => sendActionToActiveTab('toggleBottomTerminal')),
@@ -2155,9 +2573,15 @@ async function activate(context) {
         if (entry) {
           entry.title = trimmed;
           applyTabAppearance(entry);
-          persistOpenTabs();
+          pendingWebviewStates.set(entry.panel.webview, { conversationId: target.id, title: trimmed });
+          if (readyShellWebviews.has(entry.panel.webview)) {
+            entry.panel.webview.postMessage({
+              type: 'agy-native-set-state',
+              state: { conversationId: target.id, title: trimmed },
+            });
+          }
+          persistOpenTabs({ immediate: true });
         }
-        treeProvider.refresh();
       } catch (err) {
         vscode.window.showErrorMessage(`Failed to rename conversation: ${err.message}`);
       }
@@ -2170,7 +2594,6 @@ async function activate(context) {
         const conv = await getConversation(baseUrl, csrfToken, target.id);
         const current = Boolean(conv?.annotations?.pinned);
         await updateConversationAnnotations(baseUrl, csrfToken, target.id, { pinned: !current });
-        treeProvider.refresh();
       } catch (err) {
         vscode.window.showErrorMessage(`Failed to pin conversation: ${err.message}`);
       }
@@ -2183,7 +2606,6 @@ async function activate(context) {
         const conv = await getConversation(baseUrl, csrfToken, target.id);
         const current = Boolean(conv?.annotations?.starred);
         await updateConversationAnnotations(baseUrl, csrfToken, target.id, { starred: !current });
-        treeProvider.refresh();
       } catch (err) {
         vscode.window.showErrorMessage(`Failed to star conversation: ${err.message}`);
       }
@@ -2196,7 +2618,6 @@ async function activate(context) {
         await updateConversationAnnotations(baseUrl, csrfToken, target.id, { archived: true });
         const entry = openTabs.get(target.id);
         if (entry) entry.panel.dispose();
-        treeProvider.refresh();
       } catch (err) {
         vscode.window.showErrorMessage(`Failed to archive conversation: ${err.message}`);
       }
@@ -2215,7 +2636,6 @@ async function activate(context) {
         await deleteConversationRemote(baseUrl, csrfToken, target.id);
         const entry = openTabs.get(target.id);
         if (entry) entry.panel.dispose();
-        treeProvider.refresh();
       } catch (err) {
         vscode.window.showErrorMessage(`Failed to delete conversation: ${err.message}`);
       }
@@ -2230,10 +2650,10 @@ async function activate(context) {
 
   // Bottom Status Bar global launchers (Chats overlay + New Chat tab).
   const rebuildStatusBarItems = () => {
-    for (const item of [pickStatusItem, newStatusItem, auxStatusItem, termStatusItem, moreStatusItem]) {
+    for (const item of [pickStatusItem, newStatusItem]) {
       if (item) item.dispose();
     }
-    pickStatusItem = newStatusItem = auxStatusItem = termStatusItem = moreStatusItem = null;
+    pickStatusItem = newStatusItem = null;
 
     const cfg = vscode.workspace.getConfiguration('antigravity');
     if (!cfg.get('showStatusBarButtons', true)) return;
@@ -2259,7 +2679,6 @@ async function activate(context) {
   };
 
   rebuildStatusBarItems();
-  enforceSidePanelClosed();
 
   // Live status polling (updates tab icons/prefixes ⚠ / ✦ / ✓; notifications handled natively by Antigravity).
   let pollTimer = null;
@@ -2293,14 +2712,16 @@ async function activate(context) {
           else if (prev === 'running' || prev === 'permission' || entry.status === 'running' || entry.status === 'permission') {
             nextTabStatus = isConversationTabVisible(c.id) && vscode.window.state.focused ? 'idle' : 'done';
           }
-          if (c.title && c.title !== entry.title) entry.title = c.title;
+          if (c.title && c.title !== entry.title) {
+            entry.title = c.title;
+            pendingWebviewStates.set(entry.panel.webview, { conversationId: c.id, title: c.title });
+          }
           if (nextTabStatus !== entry.status) entry.status = nextTabStatus;
           applyTabAppearance(entry);
         }
 
         lastStateById.set(c.id, curr);
       }
-      treeProvider.refresh();
     } catch {
       // Ignore transient polling failures.
     } finally {
@@ -2313,44 +2734,96 @@ async function activate(context) {
   context.subscriptions.push(
     vscode.window.onDidChangeActiveTextEditor((editor) => {
       if (editor?.viewColumn) lastCodeEditorColumn = editor.viewColumn;
-      enforceSidePanelClosed();
     }),
     vscode.window.tabGroups.onDidChangeTabs(() => {
-      enforceSidePanelClosed();
       persistOpenTabs();
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('antigravity')) {
         rebuildStatusBarItems();
-        enforceSidePanelClosed();
       }
     }),
     {
       dispose() {
+        isDeactivating = true;
+        if (activePersistTimer) {
+          clearTimeout(activePersistTimer);
+          activePersistTimer = null;
+        }
         if (pollTimer) clearTimeout(pollTimer);
         if (closeAuxTimer) clearTimeout(closeAuxTimer);
         for (const entry of openTabs.values()) {
           if (entry.titleTimer) clearInterval(entry.titleTimer);
         }
         openTabs.clear();
-        for (const item of [pickStatusItem, newStatusItem, auxStatusItem, termStatusItem, moreStatusItem]) {
+        for (const item of [pickStatusItem, newStatusItem]) {
           if (item) item.dispose();
         }
       },
     }
   );
 
-  // Restore previously open chat tabs on startup; do NOT auto-launch a new session unless antigravity.openOnStartup is explicitly enabled.
+  // Restore previously open chat tabs on startup without racing WebviewPanelSerializer;
+  // never auto-launch a new session unless antigravity.openOnStartup is explicitly enabled.
   setTimeout(async () => {
     try {
+      if (deserializingPromises.size > 0) {
+        await Promise.allSettled(Array.from(deserializingPromises));
+      }
+      // Give VS Code one extra beat if conversation tabs exist in tabGroups waiting to deserialize.
+      const hasPendingSerializedTabs = vscode.window.tabGroups.all.some((g) =>
+        g.tabs.some((t) => isConversationTab(t))
+      );
+      if (hasPendingSerializedTabs && openTabs.size === 0) {
+        await sleep(1000);
+        if (deserializingPromises.size > 0) {
+          await Promise.allSettled(Array.from(deserializingPromises));
+        }
+      }
+
       const savedTabs = context.workspaceState.get(SAVED_TABS_KEY, []);
       if (Array.isArray(savedTabs) && savedTabs.length > 0) {
+        // Identify background conversation tabs already restored by VS Code's WebviewPanelSerializer
+        // (VS Code deserializes background webview tabs lazily on click, so don't spawn duplicates for them).
+        const matchedLivePanels = new Set();
+        const sleepingTabs = [];
+        for (const group of vscode.window.tabGroups.all) {
+          for (const tab of group.tabs) {
+            if (!isConversationTab(tab)) continue;
+            const live = Array.from(openTabs.values()).find(
+              (e) =>
+                !matchedLivePanels.has(e) &&
+                e.panel.viewColumn === group.viewColumn &&
+                e.panel.title === tab.label
+            );
+            if (live) {
+              matchedLivePanels.add(live);
+            } else {
+              sleepingTabs.push({
+                cleanTitle: truncateTitle(stripStatusPrefix(tab.label)),
+                viewColumn: group.viewColumn || vscode.ViewColumn.One,
+                claimed: false,
+              });
+            }
+          }
+        }
+
         restoringSavedTabs = true;
         try {
           for (const item of savedTabs) {
             if (!item || !item.conversationId || openTabs.has(item.conversationId)) continue;
+            const itemTitle = truncateTitle(item.title || '');
+            const itemCol = item.viewColumn || vscode.ViewColumn.One;
+            const sleeping =
+              sleepingTabs.find((t) => !t.claimed && t.cleanTitle === itemTitle && t.viewColumn === itemCol) ||
+              sleepingTabs.find((t) => !t.claimed && t.cleanTitle === itemTitle) ||
+              sleepingTabs.find((t) => !t.claimed && t.viewColumn === itemCol);
+            if (sleeping) {
+              sleeping.claimed = true;
+              continue;
+            }
             await openConversationInTab(item.conversationId, item.title || 'Antigravity Chat', {
-              viewColumn: item.viewColumn || vscode.ViewColumn.One,
+              viewColumn: itemCol,
               preserveFocus: !item.active,
             });
           }
@@ -2377,7 +2850,7 @@ async function activate(context) {
       // Stay silent if server isn't ready.
     } finally {
       startupRestoreCompleted = true;
-      persistOpenTabs();
+      persistOpenTabs({ immediate: true });
     }
   }, 1500);
 
@@ -2386,6 +2859,10 @@ async function activate(context) {
 
 function deactivate() {
   isDeactivating = true;
+  if (activePersistTimer) {
+    clearTimeout(activePersistTimer);
+    activePersistTimer = null;
+  }
   if (typeof origExt.deactivate === 'function') {
     return origExt.deactivate();
   }

@@ -1,17 +1,19 @@
 # Antigravity IDE Patches
 
-Native, reversible patches for `/opt/antigravity-ide/resources/app/extensions/agy/` that transform Antigravity IDE's built-in agent sidebar into a **frameless, multi-tab JupyterLab-style workspace** without touching checksummed workbench files in `product.json`.
+Native, reversible patches for `/opt/antigravity-ide/resources/app/` (`extensions/agy/` + `out/vs/workbench/workbench.desktop.main.js` with automatic `product.json` SHA-256 checksum update) that transform Antigravity IDE's built-in agent sidebar into a **frameless, multi-tab JupyterLab-style workspace** while keeping VS Code's Secondary Side Bar working cleanly for other plugins.
 
 ## Features
 
 - **Native Multi-Tab Conversations & Strict 1:1 Session Binding**:
-  - Wraps `extensions/agy/dist/extension.js` (backing up the original to `dist/extension.orig.js`) to run each conversation in its own `WebviewPanel` editor tab using Google's native `WebviewRenderer` and `bridge.js` (native file/line-range chips, diffs, auth, theme sync, live status icons `⚠` / `✦` / `✓`, and single native Antigravity notifications).
-  - Enforces a strict 1:1 tab ↔ session link: untitled tabs immediately bind when `/c/<id>` is created, cross-session navigation never hijacks an existing tab, and calling a closed session from the editor/diffs/notifications reopens it in its own tab.
+  - Wraps `extensions/agy/dist/extension.js` (backing up the original to `dist/extension.orig.js`) to run each conversation in its own `WebviewPanel` editor tab using Google's native `WebviewRenderer` and `bridge.js` (native file/line-range chips, inline diffs preserved across multi-tab opens, file drag-and-drop onto tabs, auth, theme sync, live status icons `⚠` / `✦` / `✓`, and accurate per-tab native Antigravity notifications).
+  - Enforces a strict 1:1 tab ↔ session link: untitled tabs immediately bind when `/c/<id>` is created, cross-session and root `/` navigation never hijacks an existing tab, calling a closed session reopens it in its own tab, and backend crash auto-recovery reloads all open tabs onto the new server port while keeping Settings and Artifact custom editors 100% native.
 - **Startup & Runtime Restoration**:
-  - Disables automatic agent/sidepanel launch on fresh startup (`antigravity.openOnStartup: false`).
-  - Reliably restores all previously opened chat tabs and Plugins tabs across restarts, and enables persistent terminal runtime revival (`terminal.integrated.persistentSessionReviveProcess: "onExitAndWindowClose"`).
-- **Complete Right Side Panel Removal & Drop-In Mock**:
-  - Removes `antigravity.panel` and `antigravity-sidebar` from `package.json` while explicitly registering `antigravity.panel.focus` and overriding `antigravity.toggleChatFocus` (`Ctrl+I`), `antigravity.openConversation`, `antigravity.toggleAgent.maximize`, `antigravity.toggleAgent.close`, and `ChatViewProvider` so 100% of side-panel requests redirect directly into your conversation tabs.
+  - Disables automatic agent/sidepanel launch on fresh startup (`antigravity.openOnStartup: false`) and removes workbench's hardcoded forced Secondary Side Bar open on startup (clearing stale legacy `Vpe` state while preserving Secondary Side Bar restore for other plugins).
+  - Embeds WebviewPanel serializer state synchronously in HTML (zero race / no blank or duplicate tabs), debounces shutdown state writes so IDE quit never wipes saved tabs, registers serializers before language server startup, and enables persistent terminal runtime revival (`terminal.integrated.persistentSessionReviveProcess: "onExitAndWindowClose"`).
+- **Complete Legacy Side Panel Removal & Workbench Redirects**:
+  - Patches `out/vs/workbench/workbench.desktop.main.js` (with `.orig` backup and automatic unpadded SHA-256 base64 checksum update in `product.json`) to remove `View: Toggle Agent`, the legacy `Agent` view/container, the titlebar `Toggle Agent` icon, and duplicate `weight:300` workbench handlers (`toggleChatFocus`, `startNewConversation`, `addContext`, `explainAndFixProblem`), while redirecting `antigravity.openAgent`, `antigravity.sendTerminalToSidePanel`, `antigravity.sendPromptToAgentPanel`, `AntigravityCascadeService`, and `MainThreadAntigravityExtensibility.$sendToAgentPanel` directly into conversation tabs.
+  - Leaves generic VS Code `Secondary Side Bar` commands untouched so other extensions using the Secondary Side Bar continue to work normally.
+  - Removes `antigravity.panel` and `antigravity-sidebar` from `extensions/agy/package.json`, hides superseded/internal Command Palette entries, and adds `onCommand:` activation events so cold-start shortcuts work immediately.
 - **Frameless Edge-to-Edge UI (Chat + Aux Pane)**:
   - Pre-starts a lightweight loopback proxy (`AgyLocalProxy`) before rendering to inject live `--vscode-*` theme tokens, hide the redundant inner left sidebar and titlebar, flatten the dark rounded outer shell frame on both the chat pane and the Aux Pane (including its empty top strip), and disable the seasonal frost overlay.
 - **Dedicated Floating Conversations Overlay (`Ctrl+K` / `Ctrl+Shift+A`)**:
@@ -27,7 +29,7 @@ Native, reversible patches for `/opt/antigravity-ide/resources/app/extensions/ag
 
 ## Files
 
-- `patch.nu` — Idempotent Nushell patcher (`apply` / `restore`) with automatic `.orig` backups.
+- `patch.nu` — Idempotent Nushell patcher (`apply` / `restore`) with automatic `.orig` backups for `extensions/agy/package.json`, `extensions/agy/dist/extension.js`, `out/vs/workbench/workbench.desktop.main.js`, and `product.json` (plus automatic SHA-256 checksum update and strict anchor assertions).
 - `wrapper.js` — Clean entrypoint installed to `extensions/agy/dist/extension.js`.
 - `overlay.js` — Dedicated floating Conversations Overlay UI installed to `extensions/agy/dist/overlay.js`.
 - `icons/` — Tab status SVG icons (`chat-idle.svg`, `chat-running.svg`, `chat-permission.svg`, `chat-done.svg`).
@@ -38,7 +40,7 @@ Native, reversible patches for `/opt/antigravity-ide/resources/app/extensions/ag
 ```nu
 pkexec nu patch.nu apply
 ```
-Then **fully quit and reopen Antigravity IDE** so Electron reloads the updated built-in `package.json` manifest.
+Then **fully quit and reopen Antigravity IDE** so Electron reloads the patched `workbench.desktop.main.js`, `product.json`, and built-in `package.json` manifest.
 
 ### Re-apply after an Antigravity IDE update
 ```nu
