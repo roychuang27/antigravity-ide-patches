@@ -49,3 +49,51 @@ pkexec nu patch.nu apply
 ```nu
 pkexec nu patch.nu restore
 ```
+
+## Configuration (`settings.json`)
+
+Add or adjust these settings in `~/.config/Antigravity IDE/User/settings.json` to customize the patch and ensure terminal tabs, runtime revival, and `Alt+1`–`9` work cleanly:
+
+```json
+{
+  "antigravity.keybindingScheme": "agy",
+  "antigravity.hideTopBar": true,
+  "antigravity.disableSeasonalTheme": true,
+  "antigravity.enableCliKeyboardFlow": true,
+  "antigravity.openOnStartup": false,
+  "antigravity.showStatusBarButtons": true,
+  "antigravity.statusBarAlignment": "right",
+
+  "terminal.integrated.defaultLocation": "editor",
+  "terminal.integrated.enablePersistentSessions": true,
+  "terminal.integrated.persistentSessionReviveProcess": "onExitAndWindowClose",
+  "terminal.integrated.commandsToSkipShell": [
+    "antigravity.toggleTerminalTab",
+    "antigravity.newTerminalTab",
+    "workbench.action.openEditorAtIndex1",
+    "workbench.action.openEditorAtIndex2",
+    "workbench.action.openEditorAtIndex3",
+    "workbench.action.openEditorAtIndex4",
+    "workbench.action.openEditorAtIndex5",
+    "workbench.action.openEditorAtIndex6",
+    "workbench.action.openEditorAtIndex7",
+    "workbench.action.openEditorAtIndex8",
+    "workbench.action.openEditorAtIndex9"
+  ],
+  "workbench.editor.autoLockGroups": {
+    "terminalEditor": true
+  }
+}
+```
+
+| Setting | Default | Description |
+|---|---|---|
+| `antigravity.hideTopBar` | `true` | Hides the inner upper titlebar, left sidebar, and dark rounded outer frames on both chat and Aux panes. |
+| `antigravity.disableSeasonalTheme` | `true` | Removes the seasonal holiday frost/snow overlay on the chat composer. |
+| `antigravity.enableCliKeyboardFlow` | `true` | Enables OpenCode/`agy-cli`-style keyboard flow (`1–9`/arrows/Enter on cards, `Shift+Tab`, `Ctrl+X` HUD, `Esc`, `j`/`k`/`i`). |
+| `antigravity.openOnStartup` | `false` | If `true`, opens the most recent conversation when starting with no previously open chat tabs. |
+| `antigravity.showStatusBarButtons` | `true` | Shows `Chats` and `+ Chat` buttons in the bottom Status Bar. |
+| `antigravity.statusBarAlignment` | `"right"` | Status Bar alignment (`"right"` or `"left"`). |
+| `terminal.integrated.defaultLocation` | `"editor"` | Opens new integrated shell terminals as JupyterLab-style editor tabs instead of the bottom panel. |
+| `terminal.integrated.persistentSessionReviveProcess` | `"onExitAndWindowClose"` | Revives open terminal shell runtimes across editor restarts. |
+
