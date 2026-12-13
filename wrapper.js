@@ -1,6 +1,5 @@
 'use strict';
 
-const { execFile } = require('child_process');
 const http = require('http');
 const https = require('https');
 const net = require('net');
@@ -2249,60 +2248,13 @@ async function activate(context) {
   rebuildStatusBarItems();
   enforceSidePanelClosed();
 
-  // Live status polling + desktop notifications.
+  // Live status polling (updates tab icons/prefixes ⚠ / ✦ / ✓; notifications handled natively by Antigravity).
   let pollTimer = null;
   const lastStateById = new Map();
-  let pendingFocusDisposable = null;
 
   const isConversationTabVisible = (conversationId) => {
     const entry = openTabs.get(conversationId);
     return Boolean(entry && entry.panel.visible && entry.panel.active);
-  };
-
-  const notifyTabEvent = (conv, kind) => {
-    const cfg = vscode.workspace.getConfiguration('antigravity');
-    if (!cfg.get('notifyOnJobComplete', true)) return;
-    const windowFocused = vscode.window.state.focused;
-    if (windowFocused && isConversationTabVisible(conv.id)) return;
-
-    const heading = kind === 'permission' ? 'Permission required' : 'Antigravity finished';
-    const message = `${heading}: ${conv.title}`;
-    const showToast = () => {
-      vscode.window.showInformationMessage(message, 'Open Tab', 'Dismiss').then((choice) => {
-        if (choice === 'Open Tab') openConversationInTab(conv.id, conv.title);
-      });
-    };
-
-    if (windowFocused || process.platform !== 'linux') {
-      showToast();
-      return;
-    }
-
-    if (pendingFocusDisposable) {
-      pendingFocusDisposable.dispose();
-      pendingFocusDisposable = null;
-    }
-    const focusSub = vscode.window.onDidChangeWindowState((state) => {
-      if (state.focused) {
-        focusSub.dispose();
-        if (pendingFocusDisposable === focusSub) pendingFocusDisposable = null;
-        openConversationInTab(conv.id, conv.title);
-      }
-    });
-    pendingFocusDisposable = focusSub;
-
-    execFile('notify-send', ['--wait', '--app-name=Antigravity', heading, conv.title], { timeout: 60000 }, (err) => {
-      if (err) {
-        focusSub.dispose();
-        if (pendingFocusDisposable === focusSub) pendingFocusDisposable = null;
-        if (!err.killed) showToast();
-      } else {
-        setTimeout(() => {
-          focusSub.dispose();
-          if (pendingFocusDisposable === focusSub) pendingFocusDisposable = null;
-        }, 1000);
-      }
-    });
   };
 
   const schedulePoll = (hasActive) => {
@@ -2333,8 +2285,6 @@ async function activate(context) {
           applyTabAppearance(entry);
         }
 
-        if (curr === 'permission' && prev !== 'permission') notifyTabEvent(c, 'permission');
-        else if (curr === 'idle' && (prev === 'running' || prev === 'permission')) notifyTabEvent(c, 'done');
         lastStateById.set(c.id, curr);
       }
       treeProvider.refresh();
@@ -2366,7 +2316,6 @@ async function activate(context) {
       dispose() {
         if (pollTimer) clearTimeout(pollTimer);
         if (closeAuxTimer) clearTimeout(closeAuxTimer);
-        if (pendingFocusDisposable) pendingFocusDisposable.dispose();
         for (const entry of openTabs.values()) {
           if (entry.titleTimer) clearInterval(entry.titleTimer);
         }

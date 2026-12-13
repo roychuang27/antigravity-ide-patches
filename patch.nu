@@ -210,11 +210,6 @@ def "main apply" [] {
         default: true
         description: "Hide the redundant inner upper title bar and dark outer shell frame inside conversation editor tabs."
     })
-    $props = ($props | upsert "antigravity.notifyOnJobComplete" {
-        type: "boolean"
-        default: true
-        description: "Show a notification when a background Antigravity conversation finishes or requires permission."
-    })
     $props = ($props | upsert "antigravity.enableCliKeyboardFlow" {
         type: "boolean"
         default: true
