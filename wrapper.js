@@ -499,6 +499,15 @@ class AgyLocalProxy {
             if(cs.marginTop!=="0px"||cs.marginBottom!=="0px"||cs.marginLeft!=="0px"||cs.marginRight!=="0px"){
               el.style.setProperty("margin","0px","important");
             }
+            // Collapse empty/hidden ~36px dark titlebar strip at the very top of the Aux Pane
+            var first=el.firstElementChild;
+            if(first&&first.clientHeight>0&&first.clientHeight<=52&&first.getBoundingClientRect().top<=6){
+              var txt=(first.textContent||"").trim();
+              if(!txt&&!first.querySelector("input,textarea,[contenteditable]")){
+                first.style.setProperty("display","none","important");
+                first.style.setProperty("height","0px","important");
+              }
+            }
           }
         }
       }
