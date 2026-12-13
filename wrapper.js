@@ -467,43 +467,39 @@ class AgyLocalProxy {
         }
       },true);
 
-      function flattenAncestors(startEl,keepLeftBorder){
-        if(!startEl)return;
-        var el=startEl.parentElement;
-        while(el&&el!==document.body&&el!==document.documentElement){
-          var isFullHeight=el.clientHeight>=window.innerHeight-80;
-          if(isFullHeight){
-            var cs=getComputedStyle(el);
-            if(cs.borderRadius&&cs.borderRadius!=="0px"){
-              el.style.setProperty("border-radius","0px","important");
-            }
-            if(cs.boxShadow&&cs.boxShadow!=="none"){
-              el.style.setProperty("box-shadow","none","important");
-            }
-            if(el.className&&typeof el.className==="string"&&/(rounded|onyx-frame|bg-shell|border)/.test(el.className)){
-              el.style.setProperty("border-top-width","0px","important");
-              el.style.setProperty("border-right-width","0px","important");
-              el.style.setProperty("border-bottom-width","0px","important");
-              if(!keepLeftBorder){
-                el.style.setProperty("border-left-width","0px","important");
+      function flattenOuterFrame(){
+        var minH=Math.max(240,window.innerHeight*0.6);
+        var nodes=document.querySelectorAll('#root div, #root main, #root section');
+        for(var i=0;i<nodes.length;i++){
+          var el=nodes[i];
+          if(el.clientHeight<minH||el.clientWidth<180)continue;
+          var cs=getComputedStyle(el);
+          if(cs.borderRadius&&cs.borderRadius!=="0px"){
+            el.style.setProperty("border-radius","0px","important");
+          }
+          if(cs.boxShadow&&cs.boxShadow!=="none"){
+            el.style.setProperty("box-shadow","none","important");
+          }
+          var cls=typeof el.className==="string"?el.className:"";
+          if(/(rounded|onyx-frame|bg-shell|border)/.test(cls)){
+            el.style.setProperty("border-top-width","0px","important");
+            el.style.setProperty("border-right-width","0px","important");
+            el.style.setProperty("border-bottom-width","0px","important");
+            el.style.setProperty("background-color","var(--background)","important");
+          }
+          if(el.clientHeight>=window.innerHeight-90){
+            if(cs.paddingTop!=="0px"||cs.paddingBottom!=="0px"||cs.paddingRight!=="0px"||(el.clientWidth>=window.innerWidth-40&&cs.paddingLeft!=="0px")){
+              el.style.setProperty("padding-top","0px","important");
+              el.style.setProperty("padding-bottom","0px","important");
+              el.style.setProperty("padding-right","0px","important");
+              if(el.clientWidth>=window.innerWidth-40){
+                el.style.setProperty("padding-left","0px","important");
               }
-              el.style.setProperty("background-color","var(--background)","important");
-            }
-            if(cs.paddingTop!=="0px"||cs.paddingBottom!=="0px"||cs.paddingLeft!=="0px"||cs.paddingRight!=="0px"){
-              el.style.setProperty("padding","0px","important");
             }
             if(cs.marginTop!=="0px"||cs.marginBottom!=="0px"||cs.marginLeft!=="0px"||cs.marginRight!=="0px"){
               el.style.setProperty("margin","0px","important");
             }
           }
-          el=el.parentElement;
-        }
-      }
-      function flattenOuterFrame(){
-        flattenAncestors(document.querySelector('[data-testid="autoscroll-viewport"]'),false);
-        var auxAnchor=document.querySelector('input[placeholder*="Search tabs"],[data-testid*="aux-sidebar"],[data-testid*="aux-pane"]');
-        if(auxAnchor){
-          flattenAncestors(auxAnchor,true);
         }
       }
       function initFlattenObserver(){
