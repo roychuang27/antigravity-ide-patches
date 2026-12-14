@@ -60,6 +60,21 @@ def apply-workbench-patches [] {
             find: 'async $sendToAgentPanel(e){const i=[];if(e.message&&i.push(yn(BA,{chunk:{case:"text",value:e.message}})),e.files)for(const s of e.files){const o=ie.revive(s.uri),a=yn(GZi,{content:"",identifier:{case:"fileLineRange",value:{absoluteUri:o.toString(),startLine:s.startLine??0,endLine:s.endLine??0}}});i.push(yn(BA,{chunk:{case:"item",value:yn(_tt,{scopeItem:{case:"textBlock",value:a}})}}))}if(i.length===0)return;this._cascadeService.getFocusState().isVisible||this._cascadeService.openPanel();const r=e.autoSend===!1?"populateInput":"sendMessage";this._sidePanelFocusService.sendActionToActivePanel(r,i.map(s=>Xte(BA,s)))}'
             replace: 'async $sendToAgentPanel(e){const i=[];if(e.message&&i.push(e.message),e.files)for(const s of e.files){const o=ie.revive(s.uri);i.push(s.startLine!==void 0||s.endLine!==void 0?{type:"file",uri:o.toString(),range:{startLineNumber:(s.startLine??0)+1,endLineNumber:(s.endLine??s.startLine??0)+1}}:{type:"file",uri:o.toString()})}if(i.length===0)return;const r=this._cascadeService._commandService;await r.executeCommand("antigravity.addContext",i),e.autoSend!==!1&&await r.executeCommand("antigravity.triggerSend")}'
         }
+        {
+            name: "tag_editor_group_view"
+            find: 'this.element.classList.add(...is(["editor-group-container",this.model.isLocked?"locked":void 0])),this.registerContainerListeners()'
+            replace: 'this.element.classList.add(...is(["editor-group-container",this.model.isLocked?"locked":void 0])),this.element.__agyGroup=this,this.registerContainerListeners()'
+        }
+        {
+            name: "tag_terminal_split_pane"
+            find: 'this.element=document.createElement("div"),this.element.className="terminal-split-pane",this.instance.attachToElement(this.element)'
+            replace: 'this.element=document.createElement("div"),this.element.className="terminal-split-pane",this.element.__agyTermInst=this.instance,this.instance.attachToElement(this.element)'
+        }
+        {
+            name: "focus_follows_mouse"
+            find: 'this.registerLayoutListeners(),this.initLayoutState(t.get($o),t.get(ci))'
+            replace: 'this.registerLayoutListeners(),(()=>{if(globalThis.__agyFFMInstalled||!this.configurationService)return;globalThis.__agyFFMInstalled=!0;const cfg=this.configurationService;let lx=-1,ly=-1,tm=null,lt=null;const isVis=el=>{if(!el||el.offsetParent===null)return!1;const cs=getComputedStyle(el);if(cs.display==="none"||cs.visibility==="hidden"||cs.opacity==="0")return!1;const r=el.getBoundingClientRect();return r.width>0&&r.height>0};const blk=d=>{if(!d.hasFocus())return!0;const sels=[".quick-input-widget",".context-view .monaco-menu",".monaco-dialog-modal-block",".notifications-center.visible",".suggest-widget.visible",".rename-box.visible",".defineKeybindingWidget"];for(const s of sels){if(isVis(d.querySelector(s)))return!0}const ae=d.activeElement;return!!(ae&&ae.closest&&ae.closest(".quick-input-widget,.monaco-dialog-box,.find-widget,.rename-box,.suggest-widget,.part.sidebar .monaco-inputbox"))};const onM=e=>{if(cfg.getValue("antigravity.focusFollowsMouse")===!1||e.buttons!==0)return;if(e.type==="mousemove"&&e.clientX===lx&&e.clientY===ly)return;lx=e.clientX;ly=e.clientY;const el=e.target;if(!(el instanceof Element))return;if(el.closest(".monaco-sash,.tabs-and-actions-container,.monaco-menu,.quick-input-widget,.monaco-hover,.part.sidebar,.part.auxiliarybar,.part.activitybar,.part.statusbar,.part.titlebar"))return;const d=el.ownerDocument;const tp=el.closest(".terminal-split-pane");let ge=el.closest(".editor-group-container");if(!ge&&!tp&&(el.tagName==="IFRAME"||el.closest(".webview"))){for(const g of d.querySelectorAll(".editor-group-container")){const r=g.getBoundingClientRect();if(e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom){ge=g;break}}}const tgt=tp||ge;if(!tgt){lt=null;return}if(tp){if(tp.__agyTermInst&&tp.contains(d.activeElement))return}else if(ge){if(ge.classList.contains("active")&&(ge.contains(d.activeElement)||d.activeElement?.tagName==="IFRAME"))return}if(tgt===lt&&tm)return;lt=tgt;clearTimeout(tm);const ms=Math.max(0,Number(cfg.getValue("antigravity.focusFollowsMouseDelayMs")??50));tm=setTimeout(()=>{tm=null;if(blk(d))return;if(tp&&tp.__agyTermInst){if(ge&&ge.__agyGroup&&!ge.classList.contains("active"))ge.__agyGroup.focus();tp.__agyTermInst.focus()}else if(ge&&ge.__agyGroup){if(!ge.classList.contains("active")||!ge.contains(d.activeElement))ge.__agyGroup.focus()}},ms)};document.addEventListener("mousemove",onM,{passive:!0,capture:!0});document.addEventListener("mouseover",onM,{passive:!0,capture:!0})})(),this.initLayoutState(t.get($o),t.get(ci))'
+        }
     ]
 
     mut wb = (open --raw $WB_BACKUP)
@@ -326,6 +341,16 @@ def "main apply" [] {
         type: "boolean"
         default: true
         description: "Enable OpenCode/agy-cli-style keyboard interactions inside conversation tabs."
+    })
+    $props = ($props | upsert "antigravity.focusFollowsMouse" {
+        type: "boolean"
+        default: true
+        description: "Tiling WM-style focus-follows-cursor across editor splits, terminal panes, and chat tabs."
+    })
+    $props = ($props | upsert "antigravity.focusFollowsMouseDelayMs" {
+        type: "number"
+        default: 50
+        description: "Debounce delay in milliseconds before focusing the hovered split or terminal pane."
     })
     $pkg = ($pkg | upsert contributes.configuration.properties $props)
 

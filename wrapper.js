@@ -304,6 +304,24 @@ class AgyLocalProxy {
       parts.push('<style>[data-testid="holiday-frost-overlay"]{display:none!important;}</style>');
     }
 
+    // Keep markdown tables aligned inside the conversation column so narrow splits
+    // never push column 1 off-screen via negative translateX / 100cqw bleed math.
+    parts.push(`<style id="agy-fix-md-table">
+      .md-table-bleed .md-table-host[data-width-mode] {
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        margin-left: 0 !important;
+        margin-inline-start: 0 !important;
+        transform: none !important;
+      }
+      .md-table-bleed .md-table-host[data-width-mode] .md-table-scroll {
+        width: 100% !important;
+        max-width: 100% !important;
+        overflow-x: auto !important;
+      }
+    </style>`);
+
     if (cfg.get('hideTopBar', true)) {
       parts.push(`<style id="agy-hide-topbar">
         :root {
